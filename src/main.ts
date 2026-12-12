@@ -59,6 +59,16 @@ function doFlash(color: number, a: number): void {
 type Side = 'left' | 'right';
 const SIDES: Side[] = ['left', 'right'];
 const orbs: Record<Side, THREE.Group> = { left: makeOrb(), right: makeOrb() };
+/** Dřík obou hůlek (bez zlatých kroužků a rukojeti) – barví se barvou, kterou je potřeba střílet. */
+const WOOD = new Map([[0x9a6a3a, 1], [0x8a5c30, 0.8]]); // původní barva dřeva → odstín
+const wandShaft: { mat: THREE.MeshBasicMaterial; shade: number }[] = [];
+for (const o of Object.values(orbs)) {
+  o.traverse((m) => {
+    const mat = (m as THREE.Mesh).material as THREE.MeshBasicMaterial | undefined;
+    const shade = mat?.color ? WOOD.get(mat.color.getHex()) : undefined;
+    if (mat && shade !== undefined) wandShaft.push({ mat: (m as THREE.Mesh).material = mat.clone(), shade });
+  });
+}
 let wandFlash = 0; // záblesk hůlek při změně cílové barvy
 
 const game = new Game(scene, particles, sfx, {
@@ -97,8 +107,8 @@ camera.add(stats);
  * Pod pruhem: koho střílet – ikona červené, zelené nebo modré příšery (ULTIMATE = všechny tři).
  * Je to dítě pruhu → v brýlích i v okně sedí vždy přesně pod ním a je vidět jen během hry.
  */
-const TARGET_W = 0.15, TARGET_H = 0.034;
-const targetPanel = new Panel(TARGET_W, TARGET_H, 300);
+const TARGET_W = 0.26, TARGET_H = 0.07;
+const targetPanel = new Panel(TARGET_W, TARGET_H, 520);
 targetPanel.position.set(0, -STATS_H / 2 - 0.004 - TARGET_H / 2, 0);
 targetPanel.renderOrder = 61;
 stats.add(targetPanel);
@@ -109,20 +119,24 @@ function drawTarget(): void {
   targetKey = key;
   const g = targetPanel.g, W = targetPanel.canvas.width, H = targetPanel.canvas.height;
   g.clearRect(0, 0, W, H);
+  // bez pozadí: velké ikony příšer + nápis v cílové barvě s tmavým obrysem
   const kinds = game.ultimate ? KINDS : [game.target];
-  const border = game.ultimate ? DIFF.ultimate.color : KIND_INFO[game.target].css;
-  pixelCard(g, 2, 2, W - 4, H - 4, 'rgba(8,12,22,0.8)', border, 3);
+  const color = game.ultimate ? DIFF.ultimate.color : KIND_INFO[game.target].css;
+  const label = game.ultimate ? 'STŘÍLEJ VŠECHNY' : `STŘÍLEJ ${KIND_INFO[game.target].name}`;
+  const r = 34, step = r * 2 + 14;
   g.textAlign = 'left';
   g.textBaseline = 'middle';
-  g.font = PIX_FONT(game.ultimate ? 17 : 19, 900);
-  g.fillStyle = '#fff';
-  const label = game.ultimate ? 'STŘÍLEJ VŠE' : 'STŘÍLEJ';
-  const r = 13, step = r * 2 + 8;
-  const total = g.measureText(label).width + 12 + kinds.length * step - 8;
-  let x = (W - total) / 2;
-  g.fillText(label, x, H / 2 + 1);
-  x += g.measureText(label).width + 12 + r;
-  for (const k of kinds) { drawKind(g, k, x, H / 2 + 1, r); x += step; }
+  g.font = PIX_FONT(34, 900);
+  const tw = g.measureText(label).width;
+  const total = kinds.length * step - 14 + 18 + tw;
+  let x = (W - total) / 2 + r;
+  for (const k of kinds) { drawKind(g, k, x, H / 2, r); x += step; }
+  x += 18 - 14 - r;
+  g.lineWidth = 7;
+  g.strokeStyle = 'rgba(0,0,0,0.9)';
+  g.strokeText(label, x, H / 2 + 2);
+  g.fillStyle = color;
+  g.fillText(label, x, H / 2 + 2);
   targetPanel.tex.needsUpdate = true;
 }
 let statsT = 0;
@@ -1333,13 +1347,15 @@ const AIM_POINT = new THREE.Vector3(0, 0, -40); // střed zaměřovače (v prost
 const FWD = new THREE.Vector3(0, 0, -1);
 const tipPos = new THREE.Vector3(), tmpDir = new THREE.Vector3();
 const SPARK_GOLD = new THREE.Color(1, 0.8, 0.3), SPARK_FIRE = new THREE.Color(1, 0.45, 0.1);
-const tint = new THREE.Color(), WAND_IDLE_TINT = new THREE.Color(0xff8a2a);
+const tint = new THREE.Color(), WAND_IDLE = new THREE.Color(0xff8a2a), WOOD_COLOR = new THREE.Color(0x9a6a3a), WHITE = new THREE.Color(1, 1, 1);
 function updateWands(dt: number, xr: boolean): void {
   // barva cíle: ULTIMATE střídá všechny tři
-  if (game.state !== 'play') tint.copy(WAND_IDLE_TINT);
+  const playing = game.state === 'play';
+  if (!playing) tint.copy(WAND_IDLE); // mimo hru: dřevěná hůlka, oranžový krystal
   else if (game.ultimate) tint.set(KIND_INFO[KINDS[Math.floor(performance.now() / 400) % KINDS.length]].css);
   else tint.set(KIND_INFO[game.target].css);
   wandFlash = Math.max(0, wandFlash - dt * 3);
+  for (const { mat, shade } of wandShaft) mat.color.copy(playing ? tint : WOOD_COLOR).multiplyScalar(shade).lerp(WHITE, wandFlash * 0.5);
   for (const side of SIDES) {
     const w = guns[side], o = orbs[side];
     const firing = w.down || performance.now() - w.lastShot < 350;
@@ -1347,7 +1363,7 @@ function updateWands(dt: number, xr: boolean): void {
     w.kick *= Math.pow(0.002, dt);
     const core = o.getObjectByName('core')!, glow = o.getObjectByName('glow') as THREE.Sprite;
     ((core.children[1] as THREE.Mesh).material as THREE.MeshBasicMaterial).color.copy(tint);
-    glow.material.color.copy(tint).lerp(new THREE.Color(1, 1, 1), wandFlash * 0.6);
+    glow.material.color.copy(tint).lerp(WHITE, wandFlash * 0.6);
     glow.scale.setScalar(0.13 + 0.025 * Math.sin(performance.now() / 90) + 0.12 * w.kick + 0.05 * w.aim + 0.1 * wandFlash);
     core.rotation.y += dt * 3;
     if (!o.parent) continue;
@@ -1392,23 +1408,84 @@ function healSparkle(): void {
   }
 }
 
-function fireFrom(side: Side, hand: Hand | null): boolean {
+/** Odkud a kam letí fireball z hůlky (stejné pro výstřel i zaměřovač). */
+function aimOf(side: Side, hand: Hand | null, origin: THREE.Vector3, dir: THREE.Vector3): void {
   const o = orbs[side];
-  const origin = o.parent ? o.getWorldPosition(new THREE.Vector3()) : hand ? hand.ray.getWorldPosition(new THREE.Vector3()) : camera.getWorldPosition(new THREE.Vector3());
-  let dir: THREE.Vector3;
+  if (o.parent) o.getWorldPosition(origin);
+  else if (hand) hand.ray.getWorldPosition(origin);
+  else camera.getWorldPosition(origin);
   if (hand) {
-    // holá ruka: fireball letí tam, kam míří hůlka v ruce; ovladač – podle paprsku
+    // holá ruka: tam, kam míří hůlka v ruce; ovladač – podle paprsku
     const aim = hand.source?.hand && hand.anchor.visible ? hand.anchor : hand.ray;
-    dir = new THREE.Vector3(0, 0, -1).applyQuaternion(aim.getWorldQuaternion(new THREE.Quaternion()));
+    dir.set(0, 0, -1).applyQuaternion(aim.getWorldQuaternion(new THREE.Quaternion()));
   } else {
     // počítač: z hůlky ke středu zaměřovače
-    dir = camera.getWorldPosition(new THREE.Vector3()).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(40)).sub(origin);
+    dir.copy(camera.getWorldPosition(new THREE.Vector3()).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(40)).sub(origin));
   }
+  dir.normalize();
+}
+function fireFrom(side: Side, hand: Hand | null): boolean {
+  const origin = new THREE.Vector3(), dir = new THREE.Vector3();
+  aimOf(side, hand, origin, dir);
   const ok = game.fire(origin, dir);
   const w = guns[side];
   if (ok) { w.kick = 1; w.lastShot = performance.now(); }
   if (ok && hand) pulse(hand.source?.handedness ?? side, 0.35, 30);
   return ok;
+}
+
+/**
+ * Zaměřovač pro každou hůlku (v brýlích): pixelový kříž v dálce ve směru výstřelu + slabý paprsek ze špičky.
+ * Levá = modrý kosočtverec, pravá = oranžový kříž – ať jdou rozlišit a míří se oběma rukama zvlášť.
+ */
+const RETICLE_DIST = 7; // m
+function reticleTexture(side: Side): THREE.CanvasTexture {
+  const c = document.createElement('canvas');
+  c.width = c.height = 32;
+  const g = c.getContext('2d')!;
+  const col = side === 'left' ? '#5fe3ff' : '#ff9a2a';
+  const px = (x: number, y: number, color: string) => { g.fillStyle = color; g.fillRect(x, y, 2, 2); };
+  const pts: [number, number][] = [];
+  if (side === 'left') {
+    for (let i = 0; i <= 10; i += 2) pts.push([16 + i, 6 + i], [16 - i, 6 + i], [16 + i, 26 - i], [16 - i, 26 - i]); // kosočtverec
+  } else {
+    for (let i = 4; i <= 12; i += 2) pts.push([16 + i, 16], [16 - i, 16], [16, 16 + i], [16, 16 - i]); // kříž s mezerou uprostřed
+  }
+  for (const [x, y] of pts) for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) px(x + dx, y + dy, '#000'); // obrys
+  for (const [x, y] of pts) px(x, y, col);
+  px(15, 15, '#fff');
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter;
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const reticles = Object.fromEntries(SIDES.map((side) => {
+  const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: reticleTexture(side), transparent: true, depthTest: false, depthWrite: false, toneMapped: false }));
+  sp.renderOrder = 90;
+  sp.visible = false;
+  const beam = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    new THREE.LineBasicMaterial({ color: side === 'left' ? 0x5fe3ff : 0xff9a2a, transparent: true, opacity: 0.35, toneMapped: false }),
+  );
+  beam.visible = false;
+  scene.add(sp, beam);
+  return [side, { sp, beam }];
+})) as unknown as Record<Side, { sp: THREE.Sprite; beam: THREE.Line }>;
+const rOrigin = new THREE.Vector3(), rDir = new THREE.Vector3();
+function updateReticles(xr: boolean): void {
+  for (const side of SIDES) {
+    const { sp, beam } = reticles[side];
+    const hand = byHand(side) ?? null;
+    const on = xr && game.state === 'play' && !!hand && !!orbs[side].parent && (hand.anchor.visible || hand.ray.visible);
+    sp.visible = beam.visible = on;
+    if (!on) continue;
+    aimOf(side, hand, rOrigin, rDir);
+    sp.position.copy(rOrigin).addScaledVector(rDir, RETICLE_DIST);
+    sp.scale.setScalar(RETICLE_DIST * 0.05); // stále stejně velký v zorném poli
+    beam.position.copy(rOrigin);
+    beam.quaternion.setFromUnitVectors(FWD, rDir);
+    beam.scale.z = 2.5;
+  }
 }
 
 function pulse(handedness: XRHandedness, intensity: number, ms: number): void {
@@ -1757,7 +1834,7 @@ renderer.setAnimationLoop(() => {
   padDemo.update(dt);
   camera.getWorldPosition(head);
 
-  // paprsky: v menu oba, při hře krátké zaměřovací z obou ovladačů (holé ruce bez paprsku – míří hůlka)
+  // paprsky: v menu oba; ve hře jen když míříš na tlačítko (jinak zaměřovače hůlek)
   let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null, updHover: string | null = null, popHover: string | null = null;
   for (const h of hands) {
     if (!h.source) continue;
@@ -1770,7 +1847,7 @@ renderer.setAnimationLoop(() => {
     if (ui?.panel === updatePop) popHover ??= ui.id;
     const playing = game.state === 'play';
     // holé ruce ve hře: paprsek pryč – míří hůlka sama (fireball letí ve směru ruky)
-    h.line.visible = !(playing && h.source.hand && !ui);
+    h.line.visible = !playing || !!ui; // ve hře míří zaměřovače hůlek
     h.line.scale.z = playing && !ui ? 1.2 : 3;
     (h.line.material as THREE.LineBasicMaterial).opacity = playing && !ui ? 0.25 : 0.7;
   }
@@ -1804,6 +1881,7 @@ renderer.setAnimationLoop(() => {
   flash.material.opacity = flashA;
   flash.visible = flashA > 0.001;
   updateWands(dt, xr);
+  updateReticles(xr);
   bannerT -= dt;
   banner.visible = bannerT > 0;
   banner.material.opacity = THREE.MathUtils.clamp(bannerT / 0.4, 0, 1);

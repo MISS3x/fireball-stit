@@ -19,7 +19,8 @@ Po načtení stránky je úvodní obrazovka: **▶ Vstoupit do hry** (nebo Enter
 ## Hra
 
 - Hráč stojí na místě a **v každé ruce má kouzelnou hůlku**. Každá spoušť (u holých rukou pěst) střílí ze své hůlky, při držení dávkou. **Každá hůlka má vlastní náboje** (2 lišty – L vlevo, P vpravo); hůlka, která nestřílí, se dobíjí. Hůlky míří vždy rovně dopředu ve směru ruky. Štít ve hře není.
-- **Koho střílet:** pod horním pruhem je ikona příšery v cílové barvě (červená / zelená / modrá; na Ultimate všechny tři). Stejnou barvou svítí krystaly obou hůlek i lišta LV.
+- **Koho střílet:** celé hůlky (dřík, krystal i záře) svítí barvou příšer, které teď střílíš; pod horním pruhem je velká ikona a nápis (např. STŘÍLEJ ČERVENÉ, na Ultimate STŘÍLEJ VŠECHNY). Lišta LV má stejnou barvu.
+- **Zaměřovače:** v brýlích má každá hůlka svůj zaměřovač – levá modrý kosočtverec, pravá oranžový kříž – a slabý paprsek ze špičky. Ukazují přesně, kam fireball poletí, takže jde mířit oběma rukama zvlášť.
 - **Tlačítko A** (pravý ovladač) přepíná denní dobu: den → noc → změna. **Tlačítko B** přepíná AR ↔ VR (jen v passthrough relaci na Questu). **Tlačítko X** (levý ovladač) přepíná obtížnost. **Tlačítko Y** (levý ovladač) přepíná, odkud létají příšery: 120° jen zepředu, nebo 360° kolem dokola (platí pro nově vylétající příšery, ty už letící doletí). V tutoriálu pravá spoušť = DÁL / START, levá spoušť = ZPĚT (v prohlížeči levé / pravé tlačítko myši). V prohlížeči klávesy A, B, X, Y simulují tlačítka ovladače.
 - **Kdo hraje:** v 1. kroku menu se vybírá hráč (Adámek, Eva, Vilík, tatínek, maminka); výběr rovnou posune tutoriál dál. **Rodinná statistika** (tlačítko 🏆 STATISTIKA vedle titulku v úvodním menu a po konci hry – jen cíleným kliknutím; dál tlačítko 🏆 Rodina v horní liště) ukazuje u každého nejvíc sestřelených příšer a nejvyšší skóre.
 - **Odolné příšery:** cílové příšery od levelu 5 vydrží 2 zásahy, od levelu 8 na Těžké / Hardcore / Ultimate 3 zásahy.
