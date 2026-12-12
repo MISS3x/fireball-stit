@@ -3,6 +3,7 @@ import { XRHandModelFactory } from 'three/examples/jsm/webxr/XRHandModelFactory.
 import { World, type TimeMode, type WorldMode } from './world';
 import { Particles, Panel, PIX_FONT, Sfx, drawKind, pixelCard, KIND_INFO, KINDS } from './fx';
 import { PadDemo } from './padDemo';
+import { Music } from './music';
 import { balance, CFG, DIFF, DIFFICULTIES, Game, makeOrb, type Difficulty, type SpawnArc } from './game';
 
 /**
@@ -41,6 +42,9 @@ const world = new World(scene, renderer);
 const particles = new Particles(9000);
 scene.add(particles.points);
 const sfx = new Sfx();
+const music = new Music();
+// hudba se smí spustit až po akci uživatele (klik, klávesa, start brýlí)
+for (const ev of ['pointerdown', 'keydown'] as const) addEventListener(ev, () => music.start(), true);
 for (const d of DIFFICULTIES) console.info(`[fireball] ${DIFF[d].name}: nutno zastavit ${Math.round(balance(d).mustStop * 100)} % cílových příšer`, balance(d));
 
 // záblesk přes celé zorné pole (zásah / léčení)
@@ -98,9 +102,9 @@ const game = new Game(scene, particles, sfx, {
  * Co střílet, ukazuje barva krystalů na hůlkách a barva lišty LV.
  */
 // statistika napevno nahoře v zorném poli, hned pod horní lištou (neujíždí, nepřekáží)
-const STATS_H = 0.026; // tenký pruh – jeden řádek (asi 1/4 původní výšky)
+const STATS_H = 0.034; // nahoře tenká linka levelu, pod ní nábojnice L | HP | nábojnice P
 const STATS_W = 0.74;
-const stats = new Panel(STATS_W, STATS_H, 580); // nízké rozlišení → viditelné pixely
+const stats = new Panel(STATS_W, STATS_H, 740); // 1 px = 1 mm → viditelné pixely
 stats.visible = false;
 camera.add(stats);
 /**
@@ -162,67 +166,84 @@ function drawStats(): void {
   drawTarget();
   const g = stats.g, W = stats.canvas.width, H = stats.canvas.height;
   g.clearRect(0, 0, W, H);
-  // bez rámečku a pozadí – lišty volně visí ve vzduchu (text má tmavý obrys)
-  const ammo = (side: Side, label: string) => {
-    const a = guns[side].ammo;
-    return { label, f: a / CFG.ammoMax, seg: CFG.ammoMax, color: a < 1 ? '#ff4a3a' : '#ff9a2a', text: String(Math.floor(a)) };
-  };
-  const targetCss = game.ultimate ? DIFF.ultimate.color : KIND_INFO[game.target].css;
-  const rows: { label: string; f: number; seg: number; color: string; text: string }[] = [
-    ammo('left', 'L'),
-    {
-      label: 'HP', f: game.hp / CFG.maxHp, seg: CFG.maxHp / 5, // dílek = 5 HP
-      color: game.hp > 50 ? '#3ce07a' : game.hp > 25 ? '#ffc23a' : '#ff4a3a', text: String(Math.ceil(game.hp)),
-    },
-    game.phase === 'break'
-      ? { label: `LV ${game.level}/${CFG.levels}`, f: 1 - game.breakLeft / CFG.breakTime, seg: 0, color: '#5fe3ff', text: `PAUZA ${Math.ceil(game.breakLeft)} s · ★${game.score}` }
-      : { label: `LV ${game.level}/${CFG.levels}`, f: 1 - game.levelLeft / CFG.levelTime, seg: 0, color: targetCss, text: `${Math.ceil(game.levelLeft)} s · ★${game.score}` },
-    ammo('right', 'P'),
-  ];
-  // jeden řádek: tři stejně široké úseky; popisky mají společnou šířku, dílky celé pixely se stejnými mezerami
-  // náboje po krajích užší, HP a LV uprostřed širší
-  const pad = 3, gap = 8, rh = H - 6, y = 3;
-  const weights = [0.8, 1, 1.25, 0.8], wsum = weights.reduce((a, b) => a + b, 0);
-  const avail = W - pad * 2 - gap * (rows.length - 1);
-  g.font = PIX_FONT(10, 900);
-  let sx = pad;
-  rows.forEach((r, i) => {
-    const sw = Math.floor((avail * weights[i]) / wsum);
-    const lw = Math.ceil(g.measureText(r.label).width) + 6;
-    g.fillStyle = '#fff';
-    g.font = PIX_FONT(10, 900);
-    g.textAlign = 'left';
-    g.textBaseline = 'middle';
-    g.strokeStyle = 'rgba(0,0,0,0.85)';
+  // bez rámečku a pozadí – vše volně visí ve vzduchu (text i ikony mají tmavý obrys)
+  const outline = (text: string, x: number, y: number, color: string, align: CanvasTextAlign) => {
+    g.textAlign = align;
+    g.strokeStyle = 'rgba(0,0,0,0.9)';
     g.lineWidth = 3;
-    g.strokeText(r.label, sx + 2, H / 2 + 1);
-    g.fillText(r.label, sx + 2, H / 2 + 1);
-    const x0 = sx + lw;
-    let bw = sw - lw;
-    const sg = 1; // mezera mezi dílky (px)
-    const cw = r.seg ? Math.floor((bw - (r.seg - 1) * sg) / r.seg) : 0;
-    if (r.seg) bw = r.seg * cw + (r.seg - 1) * sg; // přesná šířka – žádné nerovné mezery
-    // tmavý podklad lišty s obrysem – čitelné i proti světlé obloze
+    g.strokeText(text, x, y);
+    g.fillStyle = color;
+    g.fillText(text, x, y);
+  };
+  g.textBaseline = 'middle';
+  g.font = PIX_FONT(10, 900);
+
+  // ---- nahoře přes celou šířku: tenká linka levelu (časovač) + LV 4/10 a zbývající čas
+  const brk = game.phase === 'break';
+  const f = THREE.MathUtils.clamp(brk ? 1 - game.breakLeft / CFG.breakTime : 1 - game.levelLeft / CFG.levelTime, 0, 1);
+  const lvColor = brk ? '#5fe3ff' : game.ultimate ? DIFF.ultimate.color : KIND_INFO[game.target].css;
+  const topY = 6;
+  const lvText = `LV ${game.level}/${CFG.levels}`, tText = brk ? `PAUZA ${Math.ceil(game.breakLeft)} s` : `${Math.ceil(game.levelLeft)} s`;
+  const lvW = g.measureText(lvText).width + 8, tW = g.measureText(tText).width + 8;
+  outline(lvText, 4, topY, lvColor, 'left');
+  outline(tText, W - 4, topY, '#ffffff', 'right');
+  const lx = 4 + lvW, lw = W - 8 - lvW - tW;
+  g.fillStyle = 'rgba(0,0,0,0.85)';
+  g.fillRect(lx - 1, topY - 2, lw + 2, 4);
+  g.fillStyle = 'rgba(40,52,74,0.8)';
+  g.fillRect(lx, topY - 1, lw, 2);
+  g.fillStyle = lvColor;
+  g.fillRect(lx, topY - 1, Math.round(lw * f), 2);
+
+  // ---- dole: nábojnice L | HP (uprostřed, širší) | nábojnice P
+  const rowY = 14, rowH = H - rowY - 1, midY = rowY + rowH / 2;
+  const hpW = Math.round(W * 0.36), sideW = Math.floor((W - hpW - 24) / 2);
+  /** Malá pixelová nábojnice: mosazné tělo, měděná špička; vystřelená = jen tmavý obrys. */
+  const shell = (x: number, full: boolean, low: boolean) => {
+    const w = 4, h = rowH - 4, y0 = rowY + 2;
     g.fillStyle = 'rgba(0,0,0,0.85)';
-    g.fillRect(x0 - 1, y - 1, bw + 2, rh + 2);
-    g.fillStyle = 'rgba(40,52,74,0.75)';
-    g.fillRect(x0, y, bw, rh);
-    g.fillStyle = r.color;
-    const f = THREE.MathUtils.clamp(r.f, 0, 1);
-    if (r.seg) {
-      const full = Math.floor(f * r.seg + 1e-6);
-      for (let k = 0; k < full; k++) g.fillRect(x0 + k * (cw + sg), y, cw, rh);
-    } else g.fillRect(x0, y, Math.round(bw * f), rh);
-    g.fillStyle = '#fff';
-    g.font = PIX_FONT(9, 900);
-    g.textAlign = 'right';
-    g.strokeStyle = 'rgba(0,0,0,0.85)';
-    g.lineWidth = 2;
-    g.strokeText(r.text, x0 + bw - 3, H / 2 + 1);
-    g.fillText(r.text, x0 + bw - 3, H / 2 + 1);
+    g.fillRect(x - 1, y0 - 1, w + 2, h + 2);
+    if (!full) { g.fillStyle = 'rgba(60,74,102,0.6)'; g.fillRect(x, y0, w, h); return; }
+    g.fillStyle = low ? '#ff4a3a' : '#e0a83a';
+    g.fillRect(x, y0 + 3, w, h - 3);
+    g.fillStyle = '#ffe08a';
+    g.fillRect(x, y0 + 3, 1, h - 3); // odlesk
+    g.fillStyle = low ? '#ff8a7a' : '#c8643a';
+    g.fillRect(x + 1, y0, w - 2, 1);
+    g.fillRect(x, y0 + 1, w, 2);
+  };
+  const shells = (side: Side, x0: number, label: string, rightAlign: boolean) => {
+    const n = Math.floor(guns[side].ammo), low = n < 4;
     g.font = PIX_FONT(10, 900);
-    sx += sw + gap;
-  });
+    const labW = g.measureText(label).width + 6;
+    const step = Math.min(7, Math.floor((sideW - labW) / CFG.ammoMax));
+    const used = step * CFG.ammoMax;
+    // levá strana: popisek vlevo, nábojnice zleva; pravá: zrcadlově (vystřelené vždy na vnější straně)
+    const sx = rightAlign ? x0 + sideW - labW - used : x0 + labW;
+    outline(label, rightAlign ? x0 + sideW : x0, midY, '#ffffff', rightAlign ? 'right' : 'left');
+    for (let k = 0; k < CFG.ammoMax; k++) {
+      const full = rightAlign ? k < n : k >= CFG.ammoMax - n;
+      shell(sx + k * step + 1, full, low);
+    }
+  };
+  shells('left', 0, 'L', false);
+  shells('right', W - sideW, 'P', true);
+  // HP uprostřed
+  const hx = Math.round((W - hpW) / 2), seg = CFG.maxHp / 5, sg = 1;
+  g.font = PIX_FONT(10, 900);
+  const hl = g.measureText('HP').width + 6;
+  outline('HP', hx, midY, '#ffffff', 'left');
+  const bx = hx + hl, cw = Math.floor((hpW - hl - (seg - 1) * sg) / seg), bw = seg * cw + (seg - 1) * sg;
+  const by = rowY + 1, bh = rowH - 2;
+  g.fillStyle = 'rgba(0,0,0,0.85)';
+  g.fillRect(bx - 1, by - 1, bw + 2, bh + 2);
+  g.fillStyle = 'rgba(40,52,74,0.75)';
+  g.fillRect(bx, by, bw, bh);
+  g.fillStyle = game.hp > 50 ? '#3ce07a' : game.hp > 25 ? '#ffc23a' : '#ff4a3a';
+  const full = Math.floor((THREE.MathUtils.clamp(game.hp, 0, CFG.maxHp) / CFG.maxHp) * seg + 1e-6);
+  for (let k = 0; k < full; k++) g.fillRect(bx + k * (cw + sg), by, cw, bh);
+  g.font = PIX_FONT(9, 900);
+  outline(String(Math.ceil(game.hp)), bx + bw - 3, midY, '#ffffff', 'right');
   stats.tex.needsUpdate = true;
 }
 
@@ -244,7 +265,7 @@ function shoot(side: Side): void {
   if (fireFrom(side, w.hand)) w.ammo -= 1;
 }
 function triggerDown(side: Side, hand: Hand | null): void {
-  if (game.state !== 'play') return;
+  if (game.state !== 'play' || zonePaused()) return;
   // pauza mezi levely: spoušť ji přeskočí (rovnou odpočet)
   if (game.phase === 'break') { if (game.skipBreak()) sfx.click(); return; }
   Object.assign(guns[side], { down: true, holdT: 0, autoT: 0, hand });
@@ -742,6 +763,68 @@ function startGame(): void {
   game.frontYaw = headPose().yaw;
   game.enemyCount = settings.count;
   game.start(worldMode, settings.startLevel);
+  // střed hrací zóny = kde hráč stojí při startu
+  const { pos } = headPose();
+  zone.center.set(pos.x, 0, pos.z);
+  zone.state = 'in';
+}
+
+/**
+ * Hranice hrací zóny (jen v brýlích): kdo během hry odejde dál než OUT od místa startu, tomu se hra zastaví
+ * a přepne do průhledu (vidí skutečný pokoj, VR svět zmizí). Na zemi svítí zelený kruh = kam se vrátit.
+ * Po návratu do kruhu (IN) odpočet 3-2-1 a hra pokračuje v původním režimu.
+ */
+const ZONE_OUT = 0.8, ZONE_IN = 0.35;
+const zone = {
+  center: new THREE.Vector3(),
+  state: 'in' as 'in' | 'out' | 'count',
+  mode: 'vr' as WorldMode, // režim před pauzou
+  countT: 0,
+};
+const zoneRing = new THREE.Mesh(
+  new THREE.RingGeometry(ZONE_IN - 0.06, ZONE_IN, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x3ce07a, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, toneMapped: false }),
+);
+zoneRing.renderOrder = 95;
+zoneRing.visible = false;
+scene.add(zoneRing);
+/** Hra stojí (mimo zónu nebo během odpočtu návratu). */
+const zonePaused = () => zone.state !== 'in';
+function updateZone(dt: number, xr: boolean): void {
+  if (!xr || game.state !== 'play') {
+    if (zone.state !== 'in') { zone.state = 'in'; zoneRing.visible = false; }
+    return;
+  }
+  const { pos } = headPose();
+  const d = Math.hypot(pos.x - zone.center.x, pos.z - zone.center.z);
+  if (zone.state === 'in' && d > ZONE_OUT) {
+    zone.state = 'out';
+    zone.mode = worldMode;
+    for (const side of SIDES) triggerUp(side);
+    if (renderer.xr.getEnvironmentBlendMode() === 'alpha-blend') setWorld('ar'); // průhled do skutečného pokoje
+    sfx.empty();
+    pulse('left', 0.8, 120); pulse('right', 0.8, 120);
+  }
+  if (zone.state === 'out') {
+    zoneRing.visible = true;
+    zoneRing.position.set(zone.center.x, 0.02, zone.center.z);
+    zoneRing.material.opacity = 0.55 + 0.4 * Math.sin(performance.now() / 160);
+    if (bannerT < 0.3) showBanner('PAUZA', 'VRAŤ SE DO ZELENÉHO KRUHU', '#3ce07a');
+    if (d < ZONE_IN) { zone.state = 'count'; zone.countT = 3; showBanner('3', 'POKRAČUJEME…', '#ffffff'); sfx.count(); }
+  } else if (zone.state === 'count') {
+    if (d > ZONE_OUT) { zone.state = 'out'; return; } // zase odešel
+    const before = Math.ceil(zone.countT);
+    zone.countT -= dt;
+    const now = Math.ceil(zone.countT);
+    if (now !== before && now > 0) { showBanner(String(now), 'POKRAČUJEME…', '#ffffff'); sfx.count(); }
+    if (zone.countT <= 0) {
+      zone.state = 'in';
+      zoneRing.visible = false;
+      setWorld(zone.mode);
+      showBanner('HRAJ!', '', '#ffb347');
+      sfx.go();
+    }
+  }
 }
 
 // ------------------------------------------------------- lišta připnutá k pohledu
@@ -869,7 +952,8 @@ function drawBar(): void {
     ['title', 'sep',
       ...(canAR ? [{ id: 'ar', label: 'AR (bez nebe)', st: on(worldMode === 'ar') }] : []),
       { id: 'vr', label: 'VR svět (sloup)', st: on(worldMode === 'vr') }, 'sep',
-      { id: 'update', label: '⟳ Update' }],
+      { id: 'update', label: '⟳ Update' },
+      { id: 'music', label: '♪ Hudba', st: on(settings.music) }],
     [{ id: 'day', label: '☀ Den', st: on(tm === 'day', { bg: '#ffd633', border: '#fff3a0' }) },
       { id: 'night', label: '☾ Noc', st: on(tm === 'night', { bg: '#ffd633', border: '#fff3a0' }) },
       { id: 'cycle', label: '⟳ Změna', st: on(tm === 'cycle', { bg: '#ffd633', border: '#fff3a0' }) }, 'sep',
@@ -949,6 +1033,7 @@ function uiAction(id: string | null): boolean {
   if (id === 'exit') void renderer.xr.getSession()?.end();
   if (id === 'update') void updateGame();
   if (id === 'later') updateDismissed = true;
+  if (id === 'music') setMusic(!settings.music);
   if (id === 'day' || id === 'night' || id === 'cycle') setTimeMode(id);
   if (id === 'ar' || id === 'vr') {
     setWorld(id);
@@ -1020,12 +1105,12 @@ function setDifficulty(d: Difficulty): void {
  * / nainstalované aplikace). Přežije zavření hry i restart brýlí; smaže se jen smazáním dat webu
  * nebo odinstalací. Výchozí: 120°, lehká, střídání dne a noci, VR svět.
  */
-type Settings = { time: TimeMode; diff: Difficulty; arc: SpawnArc; world: WorldMode; player: PlayerId; count: number; startLevel: number };
+type Settings = { time: TimeMode; diff: Difficulty; arc: SpawnArc; world: WorldMode; player: PlayerId; count: number; startLevel: number; music: boolean };
 /** Násobky počtu příšer, které jde nastavit. */
 const COUNTS = [1, 1.5, 2, 3];
 const SETTINGS_KEY = 'fireball-settings';
 function loadSettings(): Settings {
-  const def: Settings = { time: 'cycle', diff: 'easy', arc: 120, world: 'vr', player: 'adam', count: 1, startLevel: 1 };
+  const def: Settings = { time: 'cycle', diff: 'easy', arc: 120, world: 'vr', player: 'adam', count: 1, startLevel: 1, music: true };
   let saved: Partial<Settings> = {};
   try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>; } catch { /* poškozený záznam → výchozí */ }
   // starší verze ukládaly každou volbu zvlášť
@@ -1041,9 +1126,23 @@ function loadSettings(): Settings {
     player: PLAYERS.some((p) => p.id === saved.player) ? (saved.player as PlayerId) : def.player,
     count: COUNTS.includes(saved.count ?? 0) ? saved.count! : def.count,
     startLevel: Number.isInteger(saved.startLevel) && saved.startLevel! >= 1 && saved.startLevel! <= CFG.levels ? saved.startLevel! : def.startLevel,
+    music: saved.music !== false,
   };
 }
 const settings = loadSettings();
+music.enabled = settings.music;
+/** ♪ Hudba zap / vyp (uloží se). */
+function setMusic(on: boolean): void {
+  settings.music = on;
+  saveSettings();
+  music.setEnabled(on);
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-music]')) b.classList.toggle('primary', on);
+  drawBar();
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-music]')) {
+  b.classList.toggle('primary', settings.music);
+  b.onclick = () => { sfx.unlock(); sfx.click(); setMusic(!settings.music); b.blur(); };
+}
 function saveSettings(): void {
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* úložiště nedostupné */ }
 }
@@ -1512,6 +1611,7 @@ function pulse(handedness: XRHandedness, intensity: number, ms: number): void {
 
 renderer.xr.addEventListener('sessionstart', () => {
   sfx.unlock();
+  music.start();
   layoutHud();
   setWorld(xrStartMode);
   bar.visible = true;
@@ -1875,7 +1975,8 @@ renderer.setAnimationLoop(() => {
   if (xr && popHover !== updatePop.hover) { updatePop.hover = popHover; drawUpdatePop(); }
 
   game.night = world.night;
-  game.update(dt, head, null); // štít ve hře není
+  updateZone(dt, xr);
+  if (!zonePaused()) game.update(dt, head, null); // mimo zónu hra stojí
   world.update(dt);
   particles.update(dt);
   if (world.timeMode === 'cycle' && Math.random() < 0.01) drawBar();
