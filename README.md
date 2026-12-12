@@ -18,8 +18,8 @@ Po načtení stránky je úvodní obrazovka: **▶ Vstoupit do hry** (nebo Enter
 
 ## Hra
 
-- Hráč stojí na místě. **Pravá spoušť** střílí fireballs (nekonečno, při držení dávkou). **Levá spoušť** zvedá holografický štít.
-- **Štít** chrání, jen dokud držíte spoušť. Vydrží max. 5 s a dobije se za 5 s. Když se vybije úplně, zapne se znovu až od 50 %. Nad štítem je lišta many z 10 dílků, ryska značí 50 %.
+- Hráč stojí na místě a **v každé ruce má kouzelnou hůlku**. Každá spoušť (u holých rukou pěst) střílí ze své hůlky, při držení dávkou. **Každá hůlka má vlastní náboje** (2 lišty – L vlevo, P vpravo); hůlka, která nestřílí, se dobíjí. Hůlky míří vždy rovně dopředu ve směru ruky. Štít ve hře není.
+- **Koho střílet:** pod horním pruhem je ikona příšery v cílové barvě (červená / zelená / modrá; na Ultimate všechny tři). Stejnou barvou svítí krystaly obou hůlek i lišta LV.
 - **Tlačítko A** (pravý ovladač) přepíná denní dobu: den → noc → změna. **Tlačítko B** přepíná AR ↔ VR (jen v passthrough relaci na Questu). **Tlačítko X** (levý ovladač) přepíná obtížnost. **Tlačítko Y** (levý ovladač) přepíná, odkud létají příšery: 120° jen zepředu, nebo 360° kolem dokola (platí pro nově vylétající příšery, ty už letící doletí). V tutoriálu pravá spoušť = DÁL / START, levá spoušť = ZPĚT (v prohlížeči levé / pravé tlačítko myši). V prohlížeči klávesy A, B, X, Y simulují tlačítka ovladače.
 - **Kdo hraje:** v 1. kroku menu se vybírá hráč (Adámek, Eva, Vilík, tatínek, maminka); výběr rovnou posune tutoriál dál. **Rodinná statistika** (tlačítko 🏆 STATISTIKA vedle titulku v úvodním menu a po konci hry – jen cíleným kliknutím; dál tlačítko 🏆 Rodina v horní liště) ukazuje u každého nejvíc sestřelených příšer a nejvyšší skóre.
 - **Odolné příšery:** cílové příšery od levelu 5 vydrží 2 zásahy, od levelu 8 na Těžké / Hardcore / Ultimate 3 zásahy.
@@ -27,19 +27,19 @@ Po načtení stránky je úvodní obrazovka: **▶ Vstoupit do hry** (nebo Enter
 - **Počet příšer** (👾 ×1 / ×1,5 / ×2 / ×3) násobí, kolik příšer létá. **Start LV** volí, od kterého levelu začíná nová hra. Pauzu mezi levely jde přeskočit pravou spouští (v prohlížeči Enter nebo levé tlačítko myši); odpočet 3-2-1 zůstane.
 - **Statistika:** velký přehled rodiny se otevírá tlačítkem 🏆 STATISTIKA; po dobu přehledu se skryjí lišty i nápověda.
 - **Výchozí nastavení:** 120°, Lehká, střídání dne a noci (uložená volba má přednost).
-- **Ultimate:** zraňují všechny příšery a nic neléčí – musíš střílet všechno; štít je modro-červeno-zelený.
-- **Vzhled:** štít je plochý pixel-art (železný lem, pole v barvě cíle), v pravé ruce kostičková kouzelná hůlka, ze které letí fireball. Celý HUD je v pixel artu.
+- **Ultimate:** zraňují všechny příšery a nic neléčí – musíš střílet všechno; hůlky střídají všechny tři barvy.
+- **Vzhled:** v obou rukou kostičková kouzelná hůlka, ze které letí fireball. Celý HUD je v pixel artu.
 - **Tutoriál** na začátku: uvítání → pravá ruka → levá ruka → tlačítka A/B/X → co střílet → START. Ovladače Quest 3 jsou 3D modely z otevřené knihovny WebXR Input Profiles, načítají se za běhu z CDN jsDelivr (bez internetu zůstanou jen kreslené karty).
-- Příšery jsou **modré, červené a zelené**. Barva štítu ukazuje, jakou barvu střílet, a mění se každých 12 s. Cílová barva hráče zraní (−1 HP), ostatní ho léčí (+0,1 HP). Přilétají ze všech stran.
+- Příšery jsou **modré, červené a zelené**. Cílová barva se mění každých 12 s. Cílová barva hráče zraní (−1 HP), ostatní ho léčí (+0,1 HP). Přilétají ze všech stran.
 - **10 levelů** po 40 s, mezi nimi pauza 10 s s odpočtem 3-2-1. Každý level je rychlejší a příšer je víc.
 - **Obtížnost** (horní lišta, v brýlích tlačítko **X** na levém ovladači): Lehká / Střední / Těžká / Hardcore. Zásah cílovou barvou ubírá na levelu 1 podle obtížnosti 0,6 / 0,8 / 1,2 / 2 HP a s každým levelem o 8 % víc (level 10 ≈ 1,7×). Jiná barva léčí +0,18 / +0,12 / +0,05 / +0,01 HP. Na lehčích obtížnostech chodí příšery méně často a pomaleji, na těžších častěji a rychleji. Rekord se ukládá zvlášť pro každou obtížnost.
-- **Vyváženost:** kolik % cílových příšer je nutné zastavit (sestřelit nebo odrazit štítem), aby hráč přežil všech 10 levelů, i když pochytá všechny léčivé: Lehká ~28 %, Střední ~57 %, Těžká ~77 %, Hardcore ~89 %. Výpočet je ve funkci `balance()` v [src/game.ts](src/game.ts) a vypisuje se do konzole.
+- **Vyváženost:** kolik % cílových příšer je nutné zastavit (sestřelit), aby hráč přežil všech 10 levelů, i když pochytá všechny léčivé: Lehká ~28 %, Střední ~57 %, Těžká ~77 %, Hardcore ~89 %. Výpočet je ve funkci `balance()` v [src/game.ts](src/game.ts) a vypisuje se do konzole.
 - Skóre: zásah cíle 10 × level × combo, špatná barva −5 × level, dokončený level +100 × level. Rekord se ukládá v prohlížeči.
 
 ## Režimy a nastavení
 
 - **V brýlích:** k pohledu je připnutý jen tenký pruh NÁBOJE / HP / LV (kousek nad středem výhledu). Servisní lišta vypadá stejně jako horní lišta v prohlížeči (stejné skupiny tlačítek, barvy, písmo) a leží napevno **na zemi pod hráčem**; hned u nohou je červené tlačítko **✕ EXIT VR**. Menu, tutoriál i statistika se otevírají jako velké okno v prostoru nad podlahou.
-- **Holé ruce (bez ovladačů):** všechno ovládá **pěst** – pravá pěst = střelba / DÁL, levá pěst = štít / ZPĚT, pěst při míření na tlačítko = klik. Štípnutí se u rukou nepoužívá. Pěst se pozná podle skrčení prstů vůči velikosti ruky (funguje u dětí i dospělých). Štít i hůlka jsou pevně v ruce: jdou s rukou kamkoli, hůlka míří tam, kam ruka, a fireball letí tím směrem. S ovladači vše jako dřív.
+- **Holé ruce (bez ovladačů):** všechno ovládá **pěst** – pravá pěst = střelba pravou hůlkou / DÁL, levá pěst = střelba levou hůlkou / ZPĚT, pěst při míření na tlačítko = klik. Štípnutí se u rukou nepoužívá. Pěst se pozná podle skrčení prstů vůči velikosti ruky (funguje u dětí i dospělých). Hůlky jsou pevně v rukou: jdou s rukou kamkoli, míří rovně ve směru ruky, a fireball letí tím směrem. S ovladači vše jako dřív.
 - **⟳ UPDATE** (servisní lišta v brýlích i horní lišta v prohlížeči) ukončí brýle a načte nejnovější verzi hry z odkazu bez cache; pak stačí znovu 🥽 Hrát v brýlích.
 - **Úvodní obrazovka:** ⛶ Celá obrazovka = hra rovnou přes celou obrazovku, 🥽 Hrát v brýlích = rovnou VR/AR.
 
@@ -53,7 +53,7 @@ Všechna čísla pro ladění jsou v `CFG` v [src/game.ts](src/game.ts).
 ## Soubory
 
 ```
-src/main.ts       renderer, režimy, ovladače, mana štítu, HUD, menu, lišta
+src/main.ts       renderer, režimy, ovladače, dvě hůlky a jejich náboje, HUD, menu, lišta
 src/game.ts       levely, příšery, fireballs, kolize, štít (tvar erbu), CFG
 src/creatures.ts  kostičkové příšery (voxely), mávání křídly
 src/world.ts      obloha, den/noc, kostičková krajina, mraky, sloup; v AR se skryje jen obloha
