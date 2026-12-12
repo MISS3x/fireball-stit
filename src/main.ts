@@ -1006,20 +1006,34 @@ function attachHands(): void {
   } else orb.removeFromParent();
 }
 
-/** Každý snímek: kotva = grip ovladače, nebo (holé ruce) dlaň natočená ve směru paprsku. */
-const ancPos = new THREE.Vector3(), ancQuat = new THREE.Quaternion(), ancOne = new THREE.Vector3(1, 1, 1);
+/**
+ * Každý snímek: kotva = grip ovladače, nebo (holé ruce) samotná ruka – poloha dlaně a natočení ruky.
+ * Osy u ruky: −Z = směr ruky (zápěstí → klouby prstů), +Y = strana palce. Pěst s palcem nahoru = štít/hůlka rovně.
+ * Hůlka tak míří přesně tam, kam míří ruka, a štít jde s rukou kamkoli (i dolů).
+ */
+const jW = new THREE.Vector3(), jK = new THREE.Vector3(), jI = new THREE.Vector3(), jP = new THREE.Vector3(), jPalm = new THREE.Vector3();
+const axX = new THREE.Vector3(), axY = new THREE.Vector3(), axZ = new THREE.Vector3(), ancRot = new THREE.Matrix4();
 function updateAnchors(): void {
   for (const h of hands) {
     let ok = false;
     if (h.source?.hand) {
       const j = h.handSpace.joints;
-      const palm = j['middle-finger-metacarpal']?.visible ? j['middle-finger-metacarpal'] : j['wrist'];
-      if (palm?.visible && h.ray.visible) {
+      const wrist = j['wrist'], knuckle = j['middle-finger-phalanx-proximal'];
+      const index = j['index-finger-phalanx-proximal'], pinky = j['pinky-finger-phalanx-proximal'];
+      const palm = j['middle-finger-metacarpal'];
+      if (wrist?.visible && knuckle?.visible && index?.visible && pinky?.visible) {
         h.handSpace.updateMatrixWorld(true);
-        h.ray.updateMatrixWorld(true);
-        palm.getWorldPosition(ancPos);
-        h.ray.getWorldQuaternion(ancQuat); // hůlka i štít míří tam, kam letí fireball
-        h.anchor.matrix.compose(ancPos, ancQuat, ancOne);
+        wrist.getWorldPosition(jW);
+        knuckle.getWorldPosition(jK);
+        index.getWorldPosition(jI);
+        pinky.getWorldPosition(jP);
+        if (palm?.visible) palm.getWorldPosition(jPalm); else jPalm.lerpVectors(jW, jK, 0.5);
+        axZ.subVectors(jW, jK).normalize(); // +Z dozadu → −Z míří ve směru ruky
+        axY.subVectors(jI, jP); // přes klouby ke straně palce
+        axY.addScaledVector(axZ, -axY.dot(axZ)).normalize();
+        axX.crossVectors(axY, axZ).normalize();
+        ancRot.makeBasis(axX, axY, axZ);
+        h.anchor.matrix.copy(ancRot).setPosition(jPalm);
         ok = true;
       }
     } else if (h.source && h.grip.visible) {
@@ -1105,7 +1119,9 @@ function fireFrom(hand: Hand | null): boolean {
   let origin: THREE.Vector3, dir: THREE.Vector3;
   if (hand) {
     origin = orb.parent ? orb.getWorldPosition(new THREE.Vector3()) : hand.ray.getWorldPosition(new THREE.Vector3());
-    dir = new THREE.Vector3(0, 0, -1).applyQuaternion(hand.ray.getWorldQuaternion(new THREE.Quaternion()));
+    // holá ruka: fireball letí tam, kam míří hůlka v ruce (ne paprsek); ovladač beze změny – podle paprsku
+    const aim = hand.source?.hand && hand.anchor.visible ? hand.anchor : hand.ray;
+    dir = new THREE.Vector3(0, 0, -1).applyQuaternion(aim.getWorldQuaternion(new THREE.Quaternion()));
   } else {
     // počítač: z koule ke středu zaměřovače
     origin = orb.getWorldPosition(new THREE.Vector3());
@@ -1473,7 +1489,8 @@ renderer.setAnimationLoop(() => {
     if (ui?.panel === menu) menuHover ??= ui.id;
     if (ui?.panel === bar) barHover ??= ui.id;
     const playing = game.state === 'play';
-    h.line.visible = !playing || !isShieldHand(h) || !!ui;
+    // holé ruce ve hře: paprsek pryč – míří hůlka sama (fireball letí ve směru ruky)
+    h.line.visible = (!playing || !isShieldHand(h) || !!ui) && !(playing && h.source.hand && !ui);
     h.line.scale.z = playing && !ui ? 1.2 : 3;
     (h.line.material as THREE.LineBasicMaterial).opacity = playing && !ui ? 0.25 : 0.7;
   }

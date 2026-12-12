@@ -39,7 +39,7 @@ Po načtení stránky je úvodní obrazovka: **▶ Vstoupit do hry** (nebo Enter
 ## Režimy a nastavení
 
 - **V brýlích:** k pohledu je připnutý jen tenký pruh NÁBOJE / HP / LV (kousek nad středem výhledu). Servisní lišta (den/noc, obtížnost, 120°/360°, počet příšer, start LV, 🏆, AR/VR, ⟳ UPDATE) je napevno v prostoru dole před hráčem jako pult. Menu, tutoriál i statistika se otevírají jako velké okno v prostoru nad podlahou.
-- **Hůlka a štít** jsou vidět i při hraní holýma rukama (bez ovladačů): drží se dlaně a míří směrem paprsku.
+- **Hůlka a štít** jsou i při hraní holýma rukama (bez ovladačů) pevně v ruce: jdou s rukou kamkoli (i dolů), hůlka míří tam, kam míří ruka, a fireball letí přesně tím směrem. Pěst = výstřel / zvednutí štítu. S ovladači vše jako dřív.
 - **⟳ UPDATE** (servisní lišta v brýlích i horní lišta v prohlížeči) ukončí brýle a načte nejnovější verzi hry z odkazu bez cache; pak stačí znovu 🥽 Hrát v brýlích.
 - **Úvodní obrazovka:** ⛶ Celá obrazovka = hra rovnou přes celou obrazovku, 🥽 Hrát v brýlích = rovnou VR/AR.
 
