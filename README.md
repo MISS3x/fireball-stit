@@ -2,7 +2,11 @@
 
 Samostatná hra ve složce projektu. Zatím si půjčuje `node_modules` z nadřazeného projektu, takže nic neinstaluje ani nebuilduje. Po přesunu do vlastního repozitáře stačí `npm install`.
 
-## Spuštění
+## Hrát online
+
+**https://miss3x.github.io/fireball-stit/** – v prohlížeči na PC i přímo v Meta Quest 3 (Meta Quest Browser → otevřít odkaz → 🥽 Hrát v brýlích). Každý push do `main` hru automaticky znovu sestaví a nasadí (GitHub Actions → Pages).
+
+## Spuštění lokálně
 
 ```bash
 cd fireball-game
