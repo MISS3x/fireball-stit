@@ -38,6 +38,11 @@ Po načtení stránky je úvodní obrazovka: **▶ Vstoupit do hry** (nebo Enter
 
 ## Režimy a nastavení
 
+- **V brýlích:** k pohledu je připnutý jen tenký pruh NÁBOJE / HP / LV (kousek nad středem výhledu). Servisní lišta (den/noc, obtížnost, 120°/360°, počet příšer, start LV, 🏆, AR/VR, ⟳ UPDATE) je napevno v prostoru dole před hráčem jako pult. Menu, tutoriál i statistika se otevírají jako velké okno v prostoru nad podlahou.
+- **Hůlka a štít** jsou vidět i při hraní holýma rukama (bez ovladačů): drží se dlaně a míří směrem paprsku.
+- **⟳ UPDATE** (servisní lišta v brýlích i horní lišta v prohlížeči) ukončí brýle a načte nejnovější verzi hry z odkazu bez cache; pak stačí znovu 🥽 Hrát v brýlích.
+- **Úvodní obrazovka:** ⛶ Celá obrazovka = hra rovnou přes celou obrazovku, 🥽 Hrát v brýlích = rovnou VR/AR.
+
 - **AR:** stejný kostičkový svět jako ve VR (sloup, krajina, mraky), jen místo oblohy je vidět skutečné okolí (passthrough).
 - **VR:** kamenný sloup Ø 2 m ve výšce 140 m nad kostičkovou krajinou s řekou a stromy, kostičkové mraky.
 - V brýlích běží obojí jako AR relace, takže lišta v zorném poli přepíná **AR / VR** okamžitě. Je připnutá k pohledu. Každé nastavení (denní doba, obtížnost, 120°/360°, počet příšer, startovní level) je jedno tlačítko, které při stisku přepne na další hodnotu.

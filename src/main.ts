@@ -236,9 +236,15 @@ const playerName = (id: PlayerId) => PLAYERS.find((p) => p.id === id)?.name ?? '
 let statsOpen = false; // velký přehled rodinné statistiky v menu
 const STATS_SCALE = 1.7; // přehled je větší než běžné menu (i písmo v něm)
 /** Otevře / zavře velký přehled; ostatní menu a lišty se po dobu přehledu skryjí. */
+/** V brýlích je menu velké okno v prostoru nad podlahou (zvětšené), přehled statistiky ještě větší. */
+const MENU_XR_SCALE = 1.6, STATS_XR_SCALE = 1.3;
+function menuScale(): number {
+  return renderer.xr.isPresenting ? MENU_XR_SCALE * (statsOpen ? STATS_XR_SCALE : 1) : statsOpen ? STATS_SCALE : 1;
+}
 function setStatsOpen(open: boolean): void {
   statsOpen = open;
-  menu.scale.setScalar(open ? STATS_SCALE : 1);
+  if (renderer.xr.isPresenting) placeMenuPending = true; // větší okno → znovu usadit nad podlahu
+  else menu.scale.setScalar(menuScale());
   if (open) toggleFamily(false);
   bar.visible = !open && renderer.xr.isPresenting;
   for (const el of document.querySelectorAll<HTMLElement>('.bar, .help')) el.style.visibility = open ? 'hidden' : '';
@@ -588,11 +594,34 @@ function headPose(): { pos: THREE.Vector3; yaw: number } {
 let placeMenuPending = true;
 function placeMenu(): void {
   const { pos, yaw } = headPose();
-  const dist = 1.7;
-  menu.position.set(pos.x - Math.sin(yaw) * dist, pos.y + 0.02, pos.z - Math.cos(yaw) * dist);
-  menu.lookAt(pos.x, pos.y + 0.02, pos.z);
-  if (game.state === 'menu') game.showcase(pos, yaw, 2.6);
+  const s = menuScale();
+  menu.scale.setScalar(s);
+  if (renderer.xr.isPresenting) {
+    // velké okno v prostoru: spodní hrana kousek nad podlahou, natočené k hlavě
+    const dist = 2.3 + (statsOpen ? 0.4 : 0);
+    const h = 0.92 * s;
+    const y = 0.3 + h / 2;
+    menu.position.set(pos.x - Math.sin(yaw) * dist, y, pos.z - Math.cos(yaw) * dist);
+    menu.lookAt(pos.x, pos.y, pos.z);
+    // ukázkové příšerky poletují nad oknem
+    if (game.state === 'menu') game.showcase(new THREE.Vector3(pos.x, 0.3 + h + 0.3 + 0.62, pos.z), yaw, dist + 0.3);
+    placeBar(pos, yaw);
+  } else {
+    const dist = 1.7;
+    menu.position.set(pos.x - Math.sin(yaw) * dist, pos.y + 0.02, pos.z - Math.cos(yaw) * dist);
+    menu.lookAt(pos.x, pos.y + 0.02, pos.z);
+    if (game.state === 'menu') game.showcase(pos, yaw, 2.6);
+  }
   placeMenuPending = false;
+}
+
+/** Servisní lišta v brýlích: napevno v prostoru dole před hráčem (jako pult), nepřipnutá k pohledu. */
+const BAR_XR_SCALE = 1.35;
+function placeBar(pos: THREE.Vector3, yaw: number): void {
+  const dist = 0.6;
+  bar.scale.setScalar(BAR_XR_SCALE);
+  bar.position.set(pos.x - Math.sin(yaw) * dist, Math.max(0.6, pos.y - 0.8), pos.z - Math.cos(yaw) * dist);
+  bar.lookAt(pos);
 }
 
 function startGame(): void {
@@ -610,20 +639,31 @@ function startGame(): void {
 
 // ------------------------------------------------------- lišta připnutá k pohledu
 
-/** Denní doba a AR / VR – vždy dole v zorném poli (neujíždí), v brýlích i na počítači. */
+/** Servisní lišta (jen v brýlích): napevno v prostoru dole před hráčem – viz placeBar(). */
 const BAR_H = 0.045;
 const bar = new Panel(0.62, BAR_H, 640);
 bar.visible = false;
-camera.add(bar);
+scene.add(bar);
 
-/** Horní lišta (jen v brýlích) a pod ní statistika – obojí nahoře v zorném poli. */
-/** Rodinná statistika – otevírá se tlačítkem 🏆 RODINA v servisní liště (pod lištou, přes výhled). */
+/** Rodinná statistika – tlačítko 🏆 v servisní liště. V brýlích velké okno v prostoru nad podlahou, na počítači pod lištou. */
 const FAMILY_H = 0.17;
+const FAMILY_XR_SCALE = 5.5;
 const familyPanel = new Panel(0.26, FAMILY_H, 200);
 familyPanel.visible = false;
 camera.add(familyPanel);
 function toggleFamily(show = !familyPanel.visible): void {
   familyPanel.visible = show;
+  if (show && renderer.xr.isPresenting) {
+    const { pos, yaw } = headPose();
+    const dist = 2.2, h = FAMILY_H * FAMILY_XR_SCALE;
+    scene.add(familyPanel);
+    familyPanel.scale.setScalar(FAMILY_XR_SCALE);
+    familyPanel.position.set(pos.x - Math.sin(yaw) * dist, 0.3 + h / 2, pos.z - Math.cos(yaw) * dist);
+    familyPanel.lookAt(pos);
+  } else if (show && familyPanel.parent !== camera) {
+    camera.add(familyPanel);
+    layoutHud();
+  }
   if (show) {
     const g = familyPanel.g;
     g.clearRect(0, 0, familyPanel.canvas.width, familyPanel.canvas.height);
@@ -636,15 +676,10 @@ function toggleFamily(show = !familyPanel.visible): void {
 
 function layoutHud(): void {
   if (renderer.xr.isPresenting) {
-    // obě lišty stejně široké (0,62 m), statistika těsně pod lištou nastavení
+    // k pohledu je připnutý jen pruh HP / náboje / level – kousek nad středem výhledu
     stats.scale.setScalar(1);
-    bar.position.set(0, 0.3, -0.85);
-    bar.rotation.x = -0.3; // natočená k očím
-    stats.position.set(0, 0.3 - BAR_H / 2 - 0.006 - STATS_H / 2, -0.862);
-    stats.rotation.x = -0.3;
-    familyPanel.scale.setScalar(1);
-    familyPanel.position.set(0, 0.3 - BAR_H / 2 - 0.03 - FAMILY_H / 2, -0.87);
-    familyPanel.rotation.x = -0.25;
+    stats.position.set(0, 0.17, -0.86);
+    stats.rotation.x = -0.2; // natočený k očím
   } else {
     // náhled: přesně pod HTML lištou a stejně široká jako ona
     const top = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9;
@@ -680,6 +715,7 @@ function drawBar(): void {
     ['family', '🏆', familyPanel.visible, '#ffd633'],
   ];
   if (canAR) items.push(['ar', 'AR', worldMode === 'ar', '#5fe3ff'], ['vr', 'VR', worldMode === 'vr', '#5fe3ff']);
+  items.push(['update', '⟳ UPDATE', false, '#3ce07a']);
   const gap = 4, w = (W - gap * (items.length - 1)) / items.length;
   bar.buttons = items.map(([id, label, active, color], i) => ({ id, label, active, color, x: i * (w + gap), y: 1, w, h: H - 2 }));
   bar.drawButtons();
@@ -704,6 +740,7 @@ function uiAction(id: string | null): boolean {
   }
   if (id === 'next' || id === 'back') { tutorialStep = THREE.MathUtils.clamp(tutorialStep + (id === 'next' ? 1 : -1), 0, TUTORIAL_LAST); drawMenu(); }
   if (id === 'exit') void renderer.xr.getSession()?.end();
+  if (id === 'update') void updateGame();
   if (id === 'day' || id === 'night' || id === 'cycle') setTimeMode(id);
   if (id === 'ar' || id === 'vr') {
     setWorld(id);
@@ -851,6 +888,11 @@ interface Hand {
   /** Sledování rukou: kostra ruky a stav pěsti. */
   handSpace: THREE.XRHandSpace;
   fist: boolean;
+  /**
+   * Kotva pro hůlku / štít. U ovladače = grip; u holých rukou three.js grip nepočítá (zůstane skrytý),
+   * proto ji stavíme z dlaně (kloub ruky) a směru paprsku – viz updateAnchors().
+   */
+  anchor: THREE.Group;
 }
 const hands: Hand[] = [];
 const handFactory = new XRHandModelFactory();
@@ -907,7 +949,11 @@ for (let i = 0; i < 2; i++) {
   handModels.push(handModel);
   handSpace.add(handModel);
   scene.add(handSpace);
-  const hand: Hand = { ray, grip, line, source: null, ui: false, handSpace, fist: false };
+  const anchor = new THREE.Group();
+  anchor.matrixAutoUpdate = false;
+  anchor.visible = false;
+  scene.add(anchor);
+  const hand: Hand = { ray, grip, line, source: null, ui: false, handSpace, fist: false, anchor };
   ray.addEventListener('connected', (e) => {
     hand.source = (e as unknown as { data: XRInputSource }).data;
     attachHands();
@@ -949,15 +995,56 @@ function attachHands(): void {
   if (!renderer.xr.isPresenting) return;
   const left = byHand('left'), right = byHand('right');
   if (left) {
-    left.grip.add(shield.group);
+    left.anchor.add(shield.group);
     shield.group.position.set(0, 0.03, -0.08);
     shield.group.rotation.set(0, 0, 0);
   } else shield.group.removeFromParent();
   if (right) {
-    right.grip.add(orb);
+    right.anchor.add(orb);
     orb.position.set(0, 0.01, -0.17); // špička hůlky před rukou, rukojeť v dlani
     orb.rotation.set(0, 0, 0);
   } else orb.removeFromParent();
+}
+
+/** Každý snímek: kotva = grip ovladače, nebo (holé ruce) dlaň natočená ve směru paprsku. */
+const ancPos = new THREE.Vector3(), ancQuat = new THREE.Quaternion(), ancOne = new THREE.Vector3(1, 1, 1);
+function updateAnchors(): void {
+  for (const h of hands) {
+    let ok = false;
+    if (h.source?.hand) {
+      const j = h.handSpace.joints;
+      const palm = j['middle-finger-metacarpal']?.visible ? j['middle-finger-metacarpal'] : j['wrist'];
+      if (palm?.visible && h.ray.visible) {
+        h.handSpace.updateMatrixWorld(true);
+        h.ray.updateMatrixWorld(true);
+        palm.getWorldPosition(ancPos);
+        h.ray.getWorldQuaternion(ancQuat); // hůlka i štít míří tam, kam letí fireball
+        h.anchor.matrix.compose(ancPos, ancQuat, ancOne);
+        ok = true;
+      }
+    } else if (h.source && h.grip.visible) {
+      h.grip.updateMatrixWorld(true);
+      h.anchor.matrix.copy(h.grip.matrixWorld);
+      ok = true;
+    }
+    h.anchor.visible = ok;
+    if (ok) h.anchor.matrixWorldNeedsUpdate = true;
+  }
+}
+
+/** UPDATE hry přímo z brýlí: ukončí XR a načte stránku znovu z odkazu (bez cache); po načtení zkusí XR obnovit. */
+async function updateGame(): Promise<void> {
+  try { sessionStorage.setItem('fireball-resume-xr', worldMode); } catch { /* nevadí */ }
+  showBanner('UPDATE…', 'NAČÍTÁM NOVOU VERZI', '#3ce07a');
+  try { await renderer.xr.getSession()?.end(); } catch { /* nevadí */ }
+  try {
+    const regs = await navigator.serviceWorker?.getRegistrations?.();
+    await Promise.all((regs ?? []).map((r) => r.update().catch(() => {})));
+    for (const k of (await caches?.keys?.()) ?? []) await caches.delete(k);
+  } catch { /* nevadí */ }
+  const url = new URL(location.href);
+  url.searchParams.set('v', String(Date.now()));
+  location.replace(url.toString());
 }
 
 /** Hůlka: v klidu šikmo, při střelbě se napřímí ke středu, cukne (zpětný ráz) a jiskří. */
@@ -1050,6 +1137,10 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.position.set(0, 1.6, 0);
   attachDesktop();
   bar.visible = false;
+  toggleFamily(false);
+  camera.add(familyPanel);
+  familyPanel.scale.setScalar(1);
+  familyPanel.rotation.set(0, 0, 0);
   layoutHud();
   mana.held = false;
   game.state = 'menu';
@@ -1083,6 +1174,16 @@ async function setupXR(): Promise<void> {
         note.textContent = 'Spuštění XR selhalo';
       }
     };
+  }
+  // po UPDATE z brýlí: prohlížeč (Meta Quest Browser) může dovolit vrátit se rovnou do XR
+  let resume: string | null = null;
+  try { resume = sessionStorage.getItem('fireball-resume-xr'); sessionStorage.removeItem('fireball-resume-xr'); } catch { /* nevadí */ }
+  if (resume === 'ar' || resume === 'vr') {
+    showBanner('NOVÁ VERZE ✔', 'KLIKNI NA 🥽 HRÁT V BRÝLÍCH', '#3ce07a');
+    xr.addEventListener('sessiongranted', () => {
+      if (intro) intro.hidden = true;
+      document.querySelector<HTMLButtonElement>(`[data-xr=${resume}]`)?.click();
+    });
   }
 }
 void setupXR();
@@ -1210,6 +1311,7 @@ document.addEventListener('fullscreenchange', () => {
   }
   setTimeout(layoutHud, 50);
 });
+document.querySelector<HTMLButtonElement>('[data-update]')?.addEventListener('click', () => void updateGame());
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-family]')) b.onclick = () => { sfx.unlock(); sfx.click(); toggleFamily(); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-arc]')) b.onclick = () => { sfx.unlock(); sfx.click(); setArc(Number(b.dataset.arc) as SpawnArc); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-diff]')) b.onclick = () => { sfx.unlock(); sfx.click(); setDifficulty(b.dataset.diff as Difficulty); };
@@ -1319,6 +1421,7 @@ renderer.setAnimationLoop(() => {
       else if (weapon.hand === h) triggerUp();
     }
     for (const m of handModels) m.visible = worldMode === 'vr'; // v AR jsou vidět skutečné ruce
+    updateAnchors(); // hůlka a štít v rukou (ovladač i holé ruce)
     // tlačítka na pravém ovladači: A = den / noc / změna, B = AR / VR
     const gp = byHand('right')?.source?.gamepad;
     const a = !!gp?.buttons[4]?.pressed, b = !!gp?.buttons[5]?.pressed;
