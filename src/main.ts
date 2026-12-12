@@ -615,13 +615,17 @@ function placeMenu(): void {
   placeMenuPending = false;
 }
 
-/** Servisní lišta v brýlích: napevno v prostoru dole před hráčem (jako pult), nepřipnutá k pohledu. */
-const BAR_XR_SCALE = 1.35;
+/**
+ * Servisní lišta a EXIT VR v brýlích: leží napevno na zemi pod hráčem (nepřipnuté k pohledu).
+ * Horní hrana textu míří od hráče → čte se při pohledu dolů.
+ */
 function placeBar(pos: THREE.Vector3, yaw: number): void {
-  const dist = 0.6;
-  bar.scale.setScalar(BAR_XR_SCALE);
-  bar.position.set(pos.x - Math.sin(yaw) * dist, Math.max(0.6, pos.y - 0.8), pos.z - Math.cos(yaw) * dist);
-  bar.lookAt(pos);
+  const fx = -Math.sin(yaw), fz = -Math.cos(yaw);
+  for (const [panel, dist] of [[bar, 0.62], [exitPanel, 0.2]] as const) {
+    panel.rotation.order = 'YXZ';
+    panel.rotation.set(-Math.PI / 2, yaw, 0);
+    panel.position.set(pos.x + fx * dist, 0.015, pos.z + fz * dist);
+  }
 }
 
 function startGame(): void {
@@ -639,11 +643,22 @@ function startGame(): void {
 
 // ------------------------------------------------------- lišta připnutá k pohledu
 
-/** Servisní lišta (jen v brýlích): napevno v prostoru dole před hráčem – viz placeBar(). */
-const BAR_H = 0.045;
-const bar = new Panel(0.62, BAR_H, 640);
+/** Servisní lišta (jen v brýlích): vypadá stejně jako HTML lišta v prohlížeči, leží na zemi – viz placeBar(). */
+const BAR_W = 1.3, BAR_XR_H = 0.4;
+const bar = new Panel(BAR_W, BAR_XR_H, 1300); // 1 px = 1 mm
 bar.visible = false;
 scene.add(bar);
+/** Tlačítko EXIT VR – na zemi přímo pod hráčem. */
+const exitPanel = new Panel(0.4, 0.14, 400);
+exitPanel.visible = false;
+scene.add(exitPanel);
+function drawExit(): void {
+  const g = exitPanel.g, W = exitPanel.canvas.width, H = exitPanel.canvas.height;
+  g.clearRect(0, 0, W, H);
+  exitPanel.buttons = [{ id: 'exit', label: '✕ EXIT VR', x: 0, y: 0, w: W, h: H }];
+  htmlButton(g, 4, 4, W - 8, H - 8, '✕ EXIT VR', { bg: '#ff3347', border: '#ffb0b8', color: '#fff', hover: exitPanel.hover === 'exit', font: 44 });
+  exitPanel.tex.needsUpdate = true;
+}
 
 /** Rodinná statistika – tlačítko 🏆 v servisní liště. V brýlích velké okno v prostoru nad podlahou, na počítači pod lištou. */
 const FAMILY_H = 0.17;
@@ -700,25 +715,108 @@ addEventListener('resize', layoutHud);
 addEventListener('load', layoutHud);
 void document.fonts?.ready.then(layoutHud);
 setTimeout(layoutHud, 800);
+/** Tlačítko ve stylu HTML lišty (.bar button): ostré rohy, rámeček 2 px, vnitřní stín, Courier New tučně. */
+interface HtmlBtnStyle { bg?: string; border?: string; color?: string; hover?: boolean; font?: number }
+function htmlButton(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, label: string, st: HtmlBtnStyle = {}): void {
+  const k = 2; // 1 CSS px = 2 px plátna
+  const primary = !!st.bg;
+  if (st.bg === 'tri') {
+    ['#3a9dff', '#ff3347', '#33ff77'].forEach((c, i) => { g.fillStyle = c; g.fillRect(x + (w * i) / 3, y, w / 3 + 1, h); });
+  } else {
+    g.fillStyle = st.bg ?? 'rgba(8,12,22,0.55)';
+    g.fillRect(x, y, w, h);
+  }
+  // vnitřní stín: světlo vlevo nahoře, tma vpravo dole
+  g.fillStyle = 'rgba(255,255,255,0.12)';
+  if (!primary) { g.fillRect(x, y, w, 2 * k); g.fillRect(x, y, 2 * k, h); } else { g.fillStyle = 'rgba(255,255,255,0.3)'; g.fillRect(x, y, w, k); g.fillRect(x, y, k, h); }
+  g.fillStyle = 'rgba(0,0,0,0.45)';
+  g.fillRect(x, y + h - 2 * k, w, 2 * k);
+  g.fillRect(x + w - 2 * k, y, 2 * k, h);
+  g.strokeStyle = st.hover ? '#ffffff' : st.border ?? '#3c4a66';
+  g.lineWidth = (st.hover ? 3 : 2) * k;
+  g.strokeRect(x + g.lineWidth / 2, y + g.lineWidth / 2, w - g.lineWidth, h - g.lineWidth);
+  g.font = PIX_FONT(st.font ?? 26, 900);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  const color = st.color ?? (primary ? '#111' : '#fff');
+  if (color !== '#111') { g.fillStyle = '#000'; g.fillText(label, x + w / 2 + k, y + h / 2 + k); }
+  g.fillStyle = color;
+  g.fillText(label, x + w / 2, y + h / 2);
+}
+
+/** Barvy aktivních tlačítek – stejné jako CSS .bar button.primary v index.html. */
+const DIFF_CSS: Record<Difficulty, HtmlBtnStyle> = {
+  easy: { bg: '#3ce07a', border: '#b8ffd0' },
+  normal: { bg: '#ffd633', border: '#fff3a0' },
+  hard: { bg: '#ff8a2a', border: '#ffd29a' },
+  hardcore: { bg: '#ff3347', border: '#ffb0b8', color: '#fff' },
+  ultimate: { bg: 'tri', border: '#e6c8ff', color: '#fff' }, // modrá | červená | zelená jako v CSS
+};
+const PRIMARY: HtmlBtnStyle = { bg: '#ff8a2a', border: '#ffd29a' };
+
 function drawBar(): void {
   const g = bar.g, W = bar.canvas.width, H = bar.canvas.height;
   g.clearRect(0, 0, W, H);
   const tm = world.timeMode;
   const canAR = renderer.xr.isPresenting && renderer.xr.getEnvironmentBlendMode() === 'alpha-blend';
-  // v brýlích každé nastavení jedno tlačítko, které cykluje hodnoty
-  const items: [string, string, boolean, string][] = [
-    ['time', tm === 'day' ? '☀ DEN' : tm === 'night' ? '☾ NOC' : '⟳ ZMĚNA', true, tm === 'night' ? '#8fa8ff' : '#ffd633'],
-    ['diff', DIFF[game.diff].name, true, DIFF[game.diff].color],
-    ['arc', game.arc === 120 ? '◠ 120°' : '◯ 360°', true, '#c9d6ee'],
-    ['count', `👾 ×${String(settings.count).replace('.', ',')}`, true, '#ff8a2a'],
-    ['startlv', `▶ LV ${settings.startLevel}`, true, '#5fe3ff'],
-    ['family', '🏆', familyPanel.visible, '#ffd633'],
+  type Item = { id: string; label: string; st?: HtmlBtnStyle } | 'sep' | 'title';
+  const on = (active: boolean, st: HtmlBtnStyle = PRIMARY) => (active ? st : undefined);
+  // stejné skupiny a texty jako HTML lišta v prohlížeči, jen rozdělené do 3 řádků (ať jsou na zemi čitelné)
+  const rows: Item[][] = [
+    ['title', 'sep',
+      ...(canAR ? [{ id: 'ar', label: 'AR (bez nebe)', st: on(worldMode === 'ar') }] : []),
+      { id: 'vr', label: 'VR svět (sloup)', st: on(worldMode === 'vr') }, 'sep',
+      { id: 'update', label: '⟳ Update' }],
+    [{ id: 'day', label: '☀ Den', st: on(tm === 'day', { bg: '#ffd633', border: '#fff3a0' }) },
+      { id: 'night', label: '☾ Noc', st: on(tm === 'night', { bg: '#ffd633', border: '#fff3a0' }) },
+      { id: 'cycle', label: '⟳ Změna', st: on(tm === 'cycle', { bg: '#ffd633', border: '#fff3a0' }) }, 'sep',
+      { id: 'count', label: `👾 Příšer ×${String(settings.count).replace('.', ',')}` },
+      { id: 'startlv', label: `▶ Start LV ${settings.startLevel}` }, 'sep',
+      { id: 'family', label: '🏆 Rodina', st: on(familyPanel.visible) }],
+    [{ id: 'arc:120', label: '◠ 120°', st: on(game.arc === 120) },
+      { id: 'arc:360', label: '◯ 360°', st: on(game.arc === 360) }, 'sep',
+      ...DIFFICULTIES.map((d) => ({ id: `diff:${d}`, label: DIFF[d].name, st: on(game.diff === d, DIFF_CSS[d]) }))],
   ];
-  if (canAR) items.push(['ar', 'AR', worldMode === 'ar', '#5fe3ff'], ['vr', 'VR', worldMode === 'vr', '#5fe3ff']);
-  items.push(['update', '⟳ UPDATE', false, '#3ce07a']);
-  const gap = 4, w = (W - gap * (items.length - 1)) / items.length;
-  bar.buttons = items.map(([id, label, active, color], i) => ({ id, label, active, color, x: i * (w + gap), y: 1, w, h: H - 2 }));
-  bar.drawButtons();
+  // podklad lišty: tmavý, oranžový rámeček 2 px + tmavý obrys a stín (jako .bar)
+  const k = 2, pad = 8 * k;
+  g.fillStyle = 'rgba(0,0,0,0.35)';
+  g.fillRect(4 * k, 4 * k, W - 4 * k, H - 4 * k);
+  g.fillStyle = 'rgba(8,12,22,0.9)';
+  g.fillRect(0, 0, W - 4 * k, H - 4 * k);
+  g.strokeStyle = '#ff8a2a';
+  g.lineWidth = 2 * k;
+  g.strokeRect(2 * k + k, 2 * k + k, W - 4 * k - 6 * k, H - 4 * k - 6 * k);
+  const innerW = W - 4 * k - pad * 2, rowH = (H - 4 * k - pad * 2) / rows.length;
+  const gap = 6 * k, padX = 9 * k, btnH = rowH - 6 * k, font = 26;
+  bar.buttons = [];
+  rows.forEach((row, r) => {
+    g.font = PIX_FONT(font, 900);
+    const widths = row.map((it) => it === 'sep' ? 2 * k
+      : it === 'title' ? (g.font = PIX_FONT(30, 900), g.measureText('🔥 FIREBALL ŠTÍT').width + 4 * k)
+      : (g.font = PIX_FONT(font, 900), g.measureText(it.label.toUpperCase()).width + padX * 2));
+    const total = widths.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
+    const sc = Math.min(1, innerW / total); // kdyby se řádek nevešel, tlačítka se rovnoměrně zúží
+    let x = 2 * k + pad + (innerW - total * sc) / 2;
+    const y = 2 * k + pad + r * rowH + (rowH - btnH) / 2;
+    row.forEach((it, i) => {
+      const w = widths[i] * sc;
+      if (it === 'sep') { g.fillStyle = '#3c4a66'; g.fillRect(x, y + btnH * 0.15, w, btnH * 0.7); }
+      else if (it === 'title') {
+        g.font = PIX_FONT(30, 900);
+        g.textAlign = 'left';
+        g.textBaseline = 'middle';
+        g.fillStyle = '#000';
+        g.fillText('🔥 FIREBALL ŠTÍT', x + 2 * k, y + btnH / 2 + 2 * k);
+        g.fillStyle = '#ffb347';
+        g.fillText('🔥 FIREBALL ŠTÍT', x, y + btnH / 2);
+      } else {
+        htmlButton(g, x, y, w, btnH, it.label.toUpperCase(), { ...it.st, hover: bar.hover === it.id, font: Math.round(font * Math.min(1, sc + 0.05)) });
+        bar.buttons.push({ id: it.id, label: it.label, x, y, w, h: btnH });
+      }
+      x += w + gap * sc;
+    });
+  });
+  bar.tex.needsUpdate = true;
 }
 
 function uiAction(id: string | null): boolean {
@@ -749,6 +847,8 @@ function uiAction(id: string | null): boolean {
     if (!renderer.xr.isPresenting) previewMode = id;
   }
   if (id === 'arc') setArc(game.arc === 120 ? 360 : 120);
+  if (id.startsWith('arc:')) setArc(Number(id.slice(4)) as SpawnArc);
+  if (id.startsWith('diff:')) setDifficulty(id.slice(5) as Difficulty);
   if (id === 'time') {
     const order: TimeMode[] = ['day', 'night', 'cycle'];
     setTimeMode(order[(order.indexOf(world.timeMode) + 1) % order.length]);
@@ -899,23 +999,26 @@ const handFactory = new XRHandModelFactory();
 const handModels: THREE.Object3D[] = [];
 
 /**
- * Pěst z kostry ruky: průměrná vzdálenost špiček 4 prstů od zápěstí (otevřená dlaň ~17 cm, pěst ~8 cm).
- * Hystereze, ať pěst „necvaká“. null = ruka se nesleduje.
+ * Pěst z kostry ruky, nezávisle na velikosti ruky (děti i dospělí): pro 4 prsty poměr
+ * vzdálenost špičky od zápěstí / vzdálenost kloubu prstu od zápěstí. Natažený prst ~1,9, sevřený ~1,0–1,2.
+ * Pěst = aspoň 3 prsty pod prahem. Hystereze, ať pěst „necvaká“. null = ruka se nesleduje.
  */
+const FINGERS = ['index', 'middle', 'ring', 'pinky'] as const;
 function detectFist(h: Hand): boolean | null {
   const j = h.handSpace.joints;
   const wrist = j['wrist'];
-  if (!h.source?.hand || !wrist || !wrist.visible) return null;
-  let sum = 0, n = 0;
-  for (const name of ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const) {
-    const t = j[name];
-    if (!t?.visible) continue;
-    sum += t.position.distanceTo(wrist.position);
+  if (!h.source?.hand || !wrist?.visible) return null;
+  const limit = h.fist ? 1.5 : 1.35;
+  let curled = 0, n = 0;
+  for (const f of FINGERS) {
+    const tip = j[`${f}-finger-tip`], base = j[`${f}-finger-phalanx-proximal`];
+    if (!tip?.visible || !base?.visible) continue;
+    const ratio = tip.position.distanceTo(wrist.position) / Math.max(0.01, base.position.distanceTo(wrist.position));
     n++;
+    if (ratio < limit) curled++;
   }
   if (n < 3) return null;
-  const d = sum / n;
-  return h.fist ? d < 0.115 : d < 0.095;
+  return curled >= 3;
 }
 const raycaster = new THREE.Raycaster();
 const tmpM = new THREE.Matrix4();
@@ -927,7 +1030,7 @@ function aimRay(h: Hand): void {
 }
 /** Tlačítko pod paprskem (menu nebo připnutá lišta). */
 function uiUnder(): { panel: Panel; id: string } | null {
-  for (const panel of [bar, menu]) {
+  for (const panel of [bar, exitPanel, menu]) {
     if (!panel.visible) continue;
     const id = panel.buttonAt(raycaster.intersectObject(panel, false)[0]?.uv);
     if (id) return { panel, id };
@@ -959,32 +1062,36 @@ for (let i = 0; i < 2; i++) {
     attachHands();
   });
   ray.addEventListener('disconnected', () => { hand.source = null; hand.fist = false; attachHands(); });
-  ray.addEventListener('selectstart', () => {
-    sfx.unlock();
-    aimRay(hand);
-    hand.ui = uiAction(uiUnder()?.id ?? null);
-    // tutoriál: pravá spoušť (i štípnutí pravou) = DÁL / START, levá = ZPĚT → dá se rychle proklikat
-    // po konci hry jen pravá spoušť a až po 1 s (ať se nespustí omylem, když ještě držíš spoušť)
-    if (!hand.ui && game.state === 'menu' && menu.visible) {
-      hand.ui = uiAction(isShieldHand(hand) ? backMenuButton() : mainMenuButton());
-    } else if (!hand.ui && game.state === 'over' && menu.visible && !isShieldHand(hand) && !hand.source?.hand
-      && performance.now() - menuShownAt > 1000) {
-      hand.ui = uiAction(mainMenuButton());
-    }
-    // holé ruce ve hře ovládá pěst (štípnutí jen kliká na tlačítka)
-    if (hand.ui || game.state !== 'play' || hand.source?.hand) return;
-    if (isShieldHand(hand)) setShieldHeld(true);
-    else triggerDown(hand);
-  });
-  ray.addEventListener('selectend', () => {
-    const ui = hand.ui;
-    hand.ui = false;
-    if (ui || hand.source?.hand) return;
-    if (isShieldHand(hand)) setShieldHeld(false);
-    else if (weapon.hand === hand) triggerUp();
-  });
+  // ovladač: spoušť; holé ruce: jen pěst (štípnutí se ignoruje, ať se pěst a štípnutí nepletou) – viz smyčka
+  ray.addEventListener('selectstart', () => { if (!hand.source?.hand) pressStart(hand); });
+  ray.addEventListener('selectend', () => { if (!hand.source?.hand) pressEnd(hand); });
   scene.add(ray, grip);
   hands.push(hand);
+}
+
+/**
+ * Stisk spouště / sevření pěsti: tlačítko pod paprskem → klik; v tutoriálu pravá = DÁL / START, levá = ZPĚT;
+ * po konci hry pravá až po 1 s (ať se nespustí omylem); ve hře levá = štít, pravá = střelba.
+ */
+function pressStart(hand: Hand): void {
+  sfx.unlock();
+  aimRay(hand);
+  hand.ui = uiAction(uiUnder()?.id ?? null);
+  if (!hand.ui && game.state === 'menu' && menu.visible) {
+    hand.ui = uiAction(isShieldHand(hand) ? backMenuButton() : mainMenuButton());
+  } else if (!hand.ui && game.state === 'over' && menu.visible && !isShieldHand(hand) && performance.now() - menuShownAt > 1000) {
+    hand.ui = uiAction(mainMenuButton());
+  }
+  if (hand.ui || game.state !== 'play') return;
+  if (isShieldHand(hand)) setShieldHeld(true);
+  else triggerDown(hand);
+}
+function pressEnd(hand: Hand): void {
+  const ui = hand.ui;
+  hand.ui = false;
+  if (ui) return;
+  if (isShieldHand(hand)) setShieldHeld(false);
+  else if (weapon.hand === hand) triggerUp();
 }
 
 const byHand = (h: XRHandedness) => hands.find((x) => x.source?.handedness === h);
@@ -1143,6 +1250,8 @@ renderer.xr.addEventListener('sessionstart', () => {
   layoutHud();
   setWorld(xrStartMode);
   bar.visible = true;
+  exitPanel.visible = true;
+  drawExit();
   attachHands();
   game.state = 'menu';
   game.clear(false);
@@ -1153,6 +1262,7 @@ renderer.xr.addEventListener('sessionend', () => {
   camera.position.set(0, 1.6, 0);
   attachDesktop();
   bar.visible = false;
+  exitPanel.visible = false;
   toggleFamily(false);
   camera.add(familyPanel);
   familyPanel.scale.setScalar(1);
@@ -1426,15 +1536,16 @@ renderer.setAnimationLoop(() => {
     shield.group.position.set(THREE.MathUtils.lerp(-0.55, 0, shieldPose), THREE.MathUtils.lerp(-0.26, -0.06, shieldPose), THREE.MathUtils.lerp(-1, -0.8, shieldPose));
     shield.group.rotation.y = THREE.MathUtils.lerp(0.5, 0, shieldPose);
   } else {
-    // holé ruce: pěst levé = štít, pěst pravé = střelba
+    // holé ruce: všechno ovládá pěst – levá = štít / ZPĚT, pravá = střelba / DÁL, pěst na tlačítko = klik
     for (const h of hands) {
       const fist = detectFist(h);
-      if (fist === null || fist === h.fist) continue;
+      if (fist === null) {
+        if (h.fist) { h.fist = false; pressEnd(h); } // ruka se ztratila → pustit (štít neuvízne nahoře)
+        continue;
+      }
+      if (fist === h.fist) continue;
       h.fist = fist;
-      if (game.state !== 'play') continue;
-      if (isShieldHand(h)) setShieldHeld(fist);
-      else if (fist) triggerDown(h);
-      else if (weapon.hand === h) triggerUp();
+      if (fist) pressStart(h); else pressEnd(h);
     }
     for (const m of handModels) m.visible = worldMode === 'vr'; // v AR jsou vidět skutečné ruce
     updateAnchors(); // hůlka a štít v rukou (ovladač i holé ruce)
@@ -1473,7 +1584,7 @@ renderer.setAnimationLoop(() => {
   shield.face.opacity = 0.3 + 0.14 * shieldPose;
   shield.rim.opacity = 0.3 + 0.7 * shieldPose;
   // zvednutý štít se zvětší (i jeho ochranná plocha) – hráč je opravdu schovaný za ním
-  shield.group.scale.setScalar(0.8 + (xr ? 0.75 : 0.6) * shieldPose);
+  shield.group.scale.setScalar(0.8 + 0.6 * shieldPose); // stejně jako v prohlížeči
 
   camera.updateMatrixWorld();
   if (placeMenuPending) placeMenu();
@@ -1481,13 +1592,14 @@ renderer.setAnimationLoop(() => {
   camera.getWorldPosition(head);
 
   // paprsky: v menu oba, při hře krátký zaměřovací z pravé ruky (a k liště, když na ni míříš)
-  let menuHover: string | null = null, barHover: string | null = null;
+  let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null;
   for (const h of hands) {
     if (!h.source) continue;
     aimRay(h);
     const ui = uiUnder();
     if (ui?.panel === menu) menuHover ??= ui.id;
     if (ui?.panel === bar) barHover ??= ui.id;
+    if (ui?.panel === exitPanel) exitHover ??= ui.id;
     const playing = game.state === 'play';
     // holé ruce ve hře: paprsek pryč – míří hůlka sama (fireball letí ve směru ruky)
     h.line.visible = (!playing || !isShieldHand(h) || !!ui) && !(playing && h.source.hand && !ui);
@@ -1496,6 +1608,7 @@ renderer.setAnimationLoop(() => {
   }
   if (xr && menuHover !== menu.hover && menu.visible) { menu.hover = menuHover; drawMenu(); }
   if (xr && barHover !== bar.hover) { bar.hover = barHover; drawBar(); }
+  if (xr && exitHover !== exitPanel.hover) { exitPanel.hover = exitHover; drawExit(); }
 
   game.night = world.night;
   game.update(dt, head, shieldUp && shield.group.parent ? shield.group : null);
