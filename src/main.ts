@@ -1,0 +1,1406 @@
+import * as THREE from 'three';
+import { XRHandModelFactory } from 'three/examples/jsm/webxr/XRHandModelFactory.js';
+import { World, type TimeMode, type WorldMode } from './world';
+import { Particles, Panel, PIX_FONT, Sfx, drawKind, pixelCard, KIND_INFO, KINDS } from './fx';
+import { PadDemo } from './padDemo';
+import { balance, CFG, DIFF, DIFFICULTIES, Game, makeOrb, makeShield, type Difficulty, type SpawnArc } from './game';
+
+/**
+ * FIREBALL ŠTÍT – XR demo pro Meta Quest 3 (kostičkový styl, pixel art).
+ * Stojíš na místě: pravá spoušť střílí fireballs (nekonečno), levá spoušť zvedá štít (mana 5 s).
+ * HUD ukazuje, jakou barvu příšer střílet; ostatní barvy léčí. 10 levelů, mezi nimi pauza s odpočtem.
+ * Režimy: AR (stejný svět, jen místo oblohy passthrough) / VR (sloup nad kostičkovou krajinou) – přepínání i za běhu.
+ */
+
+// ------------------------------------------------------------------ scéna
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+renderer.xr.setFoveation(0.6);
+document.body.prepend(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 6000);
+camera.rotation.order = 'YXZ';
+camera.position.set(0, 1.6, 0);
+scene.add(camera);
+
+const world = new World(scene, renderer);
+const particles = new Particles(9000);
+scene.add(particles.points);
+const sfx = new Sfx();
+for (const d of DIFFICULTIES) console.info(`[fireball] ${DIFF[d].name}: nutno zastavit ${Math.round(balance(d).mustStop * 100)} % cílových příšer`, balance(d));
+
+// záblesk přes celé zorné pole (zásah / léčení)
+const flash = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12), new THREE.MeshBasicMaterial({
+  color: 0xff2020, transparent: true, opacity: 0, side: THREE.BackSide, depthTest: false, depthWrite: false, toneMapped: false,
+}));
+flash.renderOrder = 100;
+camera.add(flash);
+let flashA = 0;
+function doFlash(color: number, a: number): void {
+  flash.material.color.set(color);
+  flashA = Math.max(flashA, a);
+}
+
+const shield = makeShield();
+const orb = makeOrb();
+let shieldFlash = 0;
+
+const game = new Game(scene, particles, sfx, {
+  hurt: () => { doFlash(0xff2020, 0.45); pulse('left', 0.6, 60); pulse('right', 0.6, 60); },
+  heal: () => { doFlash(0x30ff80, 0.14); healSparkle(); },
+  block: () => { shieldFlash = 1; pulse('left', 1, 80); },
+  kill: (ok) => { if (!ok) doFlash(0xffaa00, 0.12); },
+  target: () => { shieldFlash = 1; }, // štít mění barvu na novou cílovou
+  level: (n) => {
+    if (game.ultimate) showBanner(`LEVEL ${n}`, 'MUSÍŠ STŘÍLET VŠECHNO!', DIFF.ultimate.color);
+    else showBanner(`LEVEL ${n}`, n === 1 ? `HRAJE ${playerName(settings.player)}!` : 'RYCHLEJI A VÍC!', '#ffb347');
+    if (n > 1) sfx.go();
+  },
+  levelDone: (n) => { showBanner(`LEVEL ${n} ✔`, 'PAUZA · SPOUŠŤ = HNED DÁL', '#5fe3ff'); sfx.level(); },
+  countdown: (n) => { showBanner(String(n), `LEVEL ${game.level + 1}`, '#ffffff'); sfx.count(); },
+  over: (won) => {
+    familyRecord = recordFamily();
+    if (won) showBanner('VÍTĚZSTVÍ!', `SKÓRE ${game.score}`, '#ffd633');
+    showMenu();
+  },
+});
+
+// ------------------------------------------------------- mana štítu
+
+const mana = { value: 1, locked: false, held: false };
+/** Štít drží jen při stisku: max. 5 s, dobití za 5 s; po vyčerpání zamčeno do 50 %. */
+function updateMana(dt: number): boolean {
+  const want = mana.held && game.state === 'play';
+  const active = want && !mana.locked && mana.value > 0;
+  if (active) {
+    mana.value = Math.max(0, mana.value - CFG.shieldDrain * dt);
+    if (mana.value <= 0) { mana.locked = true; sfx.empty(); }
+  } else {
+    mana.value = Math.min(1, mana.value + CFG.shieldRecharge * dt);
+    if (mana.locked && mana.value >= CFG.shieldUnlock) mana.locked = false;
+  }
+  shield.setMana(mana.value, mana.locked);
+  return active;
+}
+function setShieldHeld(on: boolean): void {
+  if (on && mana.locked && game.state === 'play') sfx.empty();
+  mana.held = on;
+}
+
+// ------------------------------------------------ lišty dole (zbraň, HP, level)
+
+/**
+ * Tři dlouhé lišty nahoře v zorném poli (připnuté k pohledu): náboje zbraně, HP, čas levelu + skóre.
+ * Co střílet, ukazuje barva štítu (žádný panel uprostřed výhledu).
+ */
+// statistika napevno nahoře v zorném poli, hned pod horní lištou (neujíždí, nepřekáží)
+const STATS_H = 0.026; // tenký pruh – jeden řádek (asi 1/4 původní výšky)
+const stats = new Panel(0.62, STATS_H, 480); // nízké rozlišení → viditelné pixely
+stats.visible = false;
+camera.add(stats);
+let statsT = 0;
+
+function drawStats(): void {
+  const g = stats.g, W = stats.canvas.width, H = stats.canvas.height;
+  g.clearRect(0, 0, W, H);
+  // bez rámečku a pozadí – lišty volně visí ve vzduchu (text má tmavý obrys)
+  const rows: { label: string; f: number; seg: number; color: string; text: string }[] = [
+    { label: 'NÁBOJE', f: weapon.ammo / CFG.ammoMax, seg: CFG.ammoMax, color: weapon.ammo < 1 ? '#ff4a3a' : '#ff9a2a', text: `${Math.floor(weapon.ammo)}/${CFG.ammoMax}` },
+    {
+      label: 'HP', f: game.hp / CFG.maxHp, seg: CFG.maxHp / 5, // dílek = 5 HP
+      color: game.hp > 50 ? '#3ce07a' : game.hp > 25 ? '#ffc23a' : '#ff4a3a', text: String(Math.ceil(game.hp)),
+    },
+    game.phase === 'break'
+      ? { label: `LV ${game.level}/${CFG.levels}`, f: 1 - game.breakLeft / CFG.breakTime, seg: 0, color: '#5fe3ff', text: `PAUZA ${Math.ceil(game.breakLeft)} s · ★${game.score}` }
+      : { label: `LV ${game.level}/${CFG.levels}`, f: 1 - game.levelLeft / CFG.levelTime, seg: 0, color: '#ffb347', text: `${Math.ceil(game.levelLeft)} s · ★${game.score}` },
+  ];
+  // jeden řádek: tři stejně široké úseky; popisky mají společnou šířku, dílky celé pixely se stejnými mezerami
+  const pad = 3, gap = 8, sw = Math.floor((W - pad * 2 - gap * 2) / 3), rh = H - 6, y = 3;
+  g.font = PIX_FONT(10, 900);
+  const lw = Math.ceil(Math.max(...rows.map((r) => g.measureText(r.label).width))) + 5;
+  rows.forEach((r, i) => {
+    const sx = pad + i * (sw + gap);
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(10, 900);
+    g.textAlign = 'left';
+    g.textBaseline = 'middle';
+    g.strokeStyle = 'rgba(0,0,0,0.85)';
+    g.lineWidth = 3;
+    g.strokeText(r.label, sx + 2, H / 2 + 1);
+    g.fillText(r.label, sx + 2, H / 2 + 1);
+    const x0 = sx + lw;
+    let bw = sw - lw;
+    const sg = 1; // mezera mezi dílky (px)
+    const cw = r.seg ? Math.floor((bw - (r.seg - 1) * sg) / r.seg) : 0;
+    if (r.seg) bw = r.seg * cw + (r.seg - 1) * sg; // přesná šířka – žádné nerovné mezery
+    // tmavý podklad lišty s obrysem – čitelné i proti světlé obloze
+    g.fillStyle = 'rgba(0,0,0,0.85)';
+    g.fillRect(x0 - 1, y - 1, bw + 2, rh + 2);
+    g.fillStyle = 'rgba(40,52,74,0.75)';
+    g.fillRect(x0, y, bw, rh);
+    g.fillStyle = r.color;
+    const f = THREE.MathUtils.clamp(r.f, 0, 1);
+    if (r.seg) {
+      const full = Math.floor(f * r.seg + 1e-6);
+      for (let k = 0; k < full; k++) g.fillRect(x0 + k * (cw + sg), y, cw, rh);
+    } else g.fillRect(x0, y, Math.round(bw * f), rh);
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(9, 900);
+    g.textAlign = 'right';
+    g.strokeStyle = 'rgba(0,0,0,0.85)';
+    g.lineWidth = 2;
+    g.strokeText(r.text, x0 + bw - 3, H / 2 + 1);
+    g.fillText(r.text, x0 + bw - 3, H / 2 + 1);
+  });
+  stats.tex.needsUpdate = true;
+}
+
+// ---------------------------------------------------------- zbraň (náboje)
+
+/** Spoušť / pěst: stisk = 1 rána; držení → po 0,5 s dávka (rána á 0,5 s); max 20 ran, dobíjí se. */
+const weapon = { ammo: CFG.ammoMax, down: false, holdT: 0, autoT: 0, hand: null as Hand | null, emptyT: 0 };
+function shoot(hand: Hand | null): void {
+  if (weapon.ammo < 1) {
+    if (weapon.emptyT <= 0) { sfx.empty(); weapon.emptyT = 0.4; }
+    return;
+  }
+  if (fireFrom(hand)) weapon.ammo -= 1;
+}
+function triggerDown(hand: Hand | null): void {
+  if (game.state !== 'play') return;
+  // pauza mezi levely: spoušť ji přeskočí (rovnou odpočet)
+  if (game.phase === 'break') { if (game.skipBreak()) sfx.click(); return; }
+  Object.assign(weapon, { down: true, holdT: 0, autoT: 0, hand });
+  shoot(hand);
+}
+function triggerUp(): void {
+  weapon.down = false;
+}
+function updateWeapon(dt: number): void {
+  weapon.emptyT -= dt;
+  if (weapon.down && game.state === 'play') {
+    weapon.holdT += dt;
+    if (weapon.holdT >= CFG.autoDelay) {
+      weapon.autoT -= dt;
+      if (weapon.autoT <= 0) { shoot(weapon.hand); weapon.autoT = CFG.autoInterval; }
+    }
+  } else weapon.ammo = Math.min(CFG.ammoMax, weapon.ammo + CFG.ammoRegen * dt);
+}
+
+// ------------------------------------------- nápis přes pohled (levely, odpočet)
+
+const banner = new Panel(0.9, 0.3, 240);
+banner.position.set(0, 0.04, -1.3);
+banner.visible = false;
+camera.add(banner);
+let bannerT = 0;
+function showBanner(big: string, small: string, color: string): void {
+  const g = banner.g, W = banner.canvas.width, H = banner.canvas.height;
+  g.clearRect(0, 0, W, H);
+  pixelCard(g, 20, 6, W - 40, H - 12, 'rgba(8,12,22,0.6)', color, 2);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = color;
+  g.font = PIX_FONT(30, 900);
+  g.fillText(big, W / 2, H * 0.42);
+  g.fillStyle = '#fff';
+  g.font = PIX_FONT(11, 700);
+  g.fillText(small, W / 2, H * 0.78);
+  banner.tex.needsUpdate = true;
+  banner.visible = true;
+  bannerT = 1.6;
+}
+
+// ------------------------------------------------------------------ menu
+
+const menu = new Panel(1.3, 0.92, 360);
+scene.add(menu);
+
+/** Kdo hraje (rodina). */
+type PlayerId = 'adam' | 'eva' | 'vilik' | 'tata' | 'mama';
+const PLAYERS: { id: PlayerId; name: string; color: string }[] = [
+  { id: 'adam', name: 'ADÁMEK', color: '#3a9dff' },
+  { id: 'eva', name: 'EVA', color: '#ff6ad5' },
+  { id: 'vilik', name: 'VILÍK', color: '#3ce07a' },
+  { id: 'tata', name: 'TATÍNEK', color: '#ffb347' },
+  { id: 'mama', name: 'MAMINKA', color: '#c06bff' },
+];
+const playerName = (id: PlayerId) => PLAYERS.find((p) => p.id === id)?.name ?? '';
+
+let statsOpen = false; // velký přehled rodinné statistiky v menu
+const STATS_SCALE = 1.7; // přehled je větší než běžné menu (i písmo v něm)
+/** Otevře / zavře velký přehled; ostatní menu a lišty se po dobu přehledu skryjí. */
+function setStatsOpen(open: boolean): void {
+  statsOpen = open;
+  menu.scale.setScalar(open ? STATS_SCALE : 1);
+  if (open) toggleFamily(false);
+  bar.visible = !open && renderer.xr.isPresenting;
+  for (const el of document.querySelectorAll<HTMLElement>('.bar, .help')) el.style.visibility = open ? 'hidden' : '';
+  drawMenu();
+}
+let tutorialStep = 0; // 0 uvítání · 1 pravá ruka · 2 levá ruka · 3 tlačítka A/B/X · 4 co střílet
+const TUTORIAL_LAST = 4;
+// skutečný ovladač Quest 3 v tutoriálu (vlevo na kartě)
+const padDemo = new PadDemo(3.2);
+padDemo.position.set(-0.27, 0.07, 0.12);
+menu.add(padDemo);
+
+/** Pixelová ohnivá koule. */
+function drawFireball(g: CanvasRenderingContext2D, x: number, y: number, r: number): void {
+  const c = Math.max(2, Math.round(r / 5));
+  for (let i = -r; i <= r; i += c) {
+    for (let j = -r; j <= r; j += c) {
+      const d = Math.hypot(i, j) / r;
+      if (d > 1) continue;
+      g.fillStyle = d < 0.35 ? '#fff6b0' : d < 0.6 ? '#ffd633' : d < 0.82 ? '#ff8a2a' : '#e8361e';
+      g.fillRect(Math.round(x + i - c / 2), Math.round(y + j - c / 2), c, c);
+    }
+  }
+}
+
+/** Pixelový štít (tvar erbu). */
+function drawShieldIcon(g: CanvasRenderingContext2D, x: number, y: number, r: number, color = '#5fe3ff'): void {
+  const c = Math.max(2, Math.round(r / 6));
+  for (let j = -r; j <= r; j += c) {
+    const t = (j + r) / (2 * r); // 0 nahoře → 1 dole
+    const hw = r * 0.85 * (t < 0.55 ? 1 : 1 - (t - 0.55) / 0.45);
+    for (let i = -hw; i <= hw; i += c) {
+      const edge = Math.abs(i) > hw - c * 1.2 || j < -r + c * 1.2;
+      g.fillStyle = edge ? '#ffffff' : color;
+      g.globalAlpha = edge ? 1 : 0.75;
+      g.fillRect(Math.round(x + i - c / 2), Math.round(y + j - c / 2), c, c);
+    }
+  }
+  g.globalAlpha = 1;
+}
+
+/** Pixelová pěst (holá ruka). */
+function drawFist(g: CanvasRenderingContext2D, x: number, y: number, c: number, mirror = false): void {
+  const rows = [
+    '..XXXXXXX..',
+    '.XoXoXoXoX.',
+    '.XoXoXoXoXX',
+    'XXXXXXXXXoX',
+    'XoooooooXoX',
+    'XoooooooooX',
+    '.XooooooooX',
+    '..XoooooX..',
+    '..XXXXXXX..',
+  ];
+  const w = rows[0].length;
+  rows.forEach((row, j) => {
+    for (let i = 0; i < w; i++) {
+      const ch = row[mirror ? w - 1 - i : i];
+      if (ch === '.') continue;
+      g.fillStyle = ch === 'X' ? '#3a2416' : '#f2b98a';
+      g.fillRect(Math.round(x + (i - w / 2) * c), Math.round(y + (j - rows.length / 2) * c), c, c);
+    }
+  });
+}
+
+/** Rozložení tlačítek hráčů v 1. kroku menu. */
+function playerButtonsGeom(W: number): { p: (typeof PLAYERS)[number]; x: number; w: number }[] {
+  const gap = 4, x0 = 28, w = (W - 56 - gap * (PLAYERS.length - 1)) / PLAYERS.length;
+  return PLAYERS.map((p, i) => ({ p, x: x0 + i * (w + gap), w }));
+}
+
+/** Velký přehled rodiny: pořadí, sestřelené příšery, skóre, nejvyšší level, počet her. */
+function drawFamilyBig(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  pixelCard(g, x, y, w, h, 'rgba(8,12,22,0.8)', '#ffd633', 2);
+  const cols = [x + 12, x + w * 0.52, x + w * 0.68, x + w * 0.84, x + w - 10];
+  g.font = PIX_FONT(11, 900);
+  g.fillStyle = '#8fa2c0';
+  g.textAlign = 'left';
+  g.fillText('HRÁČ', cols[0], y + 13);
+  g.textAlign = 'right';
+  ['PŘÍŠERY', 'SKÓRE', 'LEVEL', 'HRY'].forEach((t, i) => g.fillText(t, cols[i + 1], y + 13));
+  const rows = [...PLAYERS].sort((a, b) => (family[b.id]?.kills ?? 0) - (family[a.id]?.kills ?? 0));
+  const rh = (h - 26) / rows.length;
+  rows.forEach((p, i) => {
+    const ry = y + 26 + rh * i + rh / 2 + 1;
+    const f = family[p.id];
+    if (p.id === settings.player) {
+      g.fillStyle = 'rgba(255,255,255,0.1)';
+      g.fillRect(x + 4, ry - rh / 2 + 2, w - 8, rh - 4);
+    }
+    g.textAlign = 'left';
+    g.fillStyle = i === 0 && (f?.kills ?? 0) > 0 ? '#ffd633' : '#8fa2c0';
+    g.font = PIX_FONT(15, 900);
+    g.fillText(i === 0 && (f?.kills ?? 0) > 0 ? '🏆' : `${i + 1}.`, cols[0], ry);
+    g.fillStyle = p.color;
+    g.font = PIX_FONT(18, 900);
+    g.fillText(p.name, cols[0] + 28, ry);
+    g.textAlign = 'right';
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(20, 900);
+    g.fillText(String(f?.kills ?? 0), cols[1], ry);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(15, 900);
+    g.fillText(String(f?.score ?? 0), cols[2], ry);
+    g.fillStyle = '#5fe3ff';
+    g.fillText(f?.level ? `${f.level}/${CFG.levels}` : '–', cols[3], ry);
+    g.fillStyle = '#c9d6ee';
+    g.fillText(String(f?.games ?? 0), cols[4], ry);
+  });
+  g.textAlign = 'center';
+}
+
+/** Tabulka rodiny seřazená podle sestřelených příšer. */
+function drawFamily(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number): void {
+  pixelCard(g, x, y, w, h, 'rgba(8,12,22,0.66)', '#ffd633', 2);
+  g.fillStyle = '#ffd633';
+  g.font = PIX_FONT(10, 900);
+  g.textAlign = 'center';
+  g.fillText('RODINA', x + w / 2, y + 14);
+  const rows = [...PLAYERS].sort((a, b) => (family[b.id]?.kills ?? 0) - (family[a.id]?.kills ?? 0));
+  rows.forEach((p, i) => {
+    const ry = y + 34 + i * 20;
+    if (p.id === settings.player) {
+      g.fillStyle = 'rgba(255,255,255,0.12)';
+      g.fillRect(x + 4, ry - 9, w - 8, 18);
+    }
+    g.textAlign = 'left';
+    g.fillStyle = p.color;
+    g.font = PIX_FONT(9, 900);
+    g.fillText(`${i + 1}. ${p.name}`, x + 8, ry);
+    g.textAlign = 'right';
+    g.fillStyle = '#fff';
+    g.fillText(String(family[p.id]?.kills ?? 0), x + w - 44, ry);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(8, 900);
+    g.fillText(`★${family[p.id]?.score ?? 0}`, x + w - 6, ry);
+  });
+  g.textAlign = 'center';
+}
+
+function drawMenu(): void {
+  const g = menu.g, W = menu.canvas.width, H = menu.canvas.height;
+  const over = game.state === 'over';
+  g.clearRect(0, 0, W, H);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  // titulek
+  // na začátku a po hře je vedle titulku tlačítko STATISTIKA (jen cíleným kliknutím paprskem / myší)
+  const statsBtn = over || tutorialStep === 0 || statsOpen;
+  const tx0 = statsBtn ? 24 : 40, tx1 = statsBtn ? W - 122 : W - 40;
+  pixelCard(g, tx0, 4, tx1 - tx0, 40, 'rgba(8,12,22,0.7)', '#ff8a2a', 2);
+  g.fillStyle = '#ffb347';
+  g.font = PIX_FONT(statsBtn ? 17 : 20, 900);
+  g.fillText(statsOpen ? '🏆 RODINA' : over ? (game.won ? '★ VÍTĚZSTVÍ ★' : 'KONEC HRY') : '🔥 FIREBALL ŠTÍT', (tx0 + tx1) / 2, 25);
+  if (statsOpen) {
+    // velký přehled rodinné statistiky; zavírá se ZAVŘÍT nebo kteroukoli spouští
+    drawFamilyBig(g, 10, 50, W - 20, H - 50 - 42);
+    menu.buttons = [
+      { id: 'stats', label: '🏆 STATISTIKA', color: '#ffd633', active: true, x: W - 116, y: 11, w: 94, h: 26 },
+      { id: 'close', label: '✕ ZAVŘÍT', x: W / 2 - 65, y: H - 38, w: 130, h: 34 },
+    ];
+    padDemo.show([]);
+    menu.drawButtons();
+    return;
+  }
+  if (over) {
+    // vlevo výsledek hry, vpravo rodinná statistika
+    pixelCard(g, 24, 52, 150, 134, 'rgba(8,12,22,0.66)', '#3c4a66', 2);
+    const pc = PLAYERS.find((p) => p.id === settings.player)!;
+    g.fillStyle = pc.color;
+    g.font = PIX_FONT(11, 900);
+    g.fillText(pc.name, 99, 66);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(17, 900);
+    g.fillText(`SKÓRE ${game.score}`, 99, 88);
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(10, 900);
+    g.fillText(`Sestřeleno: ${game.kills}`, 99, 110);
+    g.font = PIX_FONT(9);
+    g.fillText(`Level ${game.level}/${CFG.levels} · ${Math.floor(game.time / 60)}:${String(Math.floor(game.time % 60)).padStart(2, '0')}`, 99, 127);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(10, 900);
+    if (familyRecord) g.fillText('🏆 NOVÝ REKORD!', 99, 150);
+    else g.fillText(`Tvůj rekord: ${family[settings.player]?.kills ?? 0}`, 99, 150);
+    g.fillStyle = '#8fa2c0';
+    g.font = PIX_FONT(8, 900);
+    g.fillText(DIFF[game.diff].name, 99, 172);
+    drawFamily(g, 182, 52, W - 206, 134);
+  } else if (tutorialStep === 0) {
+    // 1/5 – uvítání + kdo hraje (hráče vybereš ťuknutím, pravá spoušť = DÁL)
+    pixelCard(g, 24, 52, W - 48, 134, 'rgba(8,12,22,0.66)', '#ffd633', 2);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(13, 900);
+    g.fillText('VÍTEJTE V NAŠÍ HŘE!', W / 2, 66);
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(10, 900);
+    g.fillText('KDO HRAJE?', W / 2, 82);
+    // pod tlačítky hráčů: jejich rekord (sestřelené příšery a skóre)
+    playerButtonsGeom(W).forEach(({ p, x, w }) => {
+      const best = family[p.id];
+      drawKind(g, 'red', x + w / 2 - 12, 141, 5);
+      g.fillStyle = '#fff';
+      g.font = PIX_FONT(9, 900);
+      g.textAlign = 'left';
+      g.fillText(String(best?.kills ?? 0), x + w / 2 - 4, 142);
+      g.textAlign = 'center';
+      g.fillStyle = '#ffd633';
+      g.font = PIX_FONT(8, 900);
+      g.fillText(`★${best?.score ?? 0}`, x + w / 2, 158);
+    });
+    g.fillStyle = '#8fa2c0';
+    g.font = PIX_FONT(8, 900);
+    g.fillText('RODINNÁ STATISTIKA: nejvíc sestřelených příšer', W / 2, 176);
+  } else if (tutorialStep === 1 || tutorialStep === 2) {
+    // 2/4 pravá ruka, 3/4 levá ruka – vlevo se točí skutečný ovladač se svítící spouští
+    const right = tutorialStep === 1;
+    const col = right ? '#ff8a2a' : '#5fe3ff';
+    pixelCard(g, 24, 52, W - 48, 134, 'rgba(8,12,22,0.66)', col, 2);
+    g.fillStyle = col;
+    g.font = PIX_FONT(14, 900);
+    g.fillText(right ? 'PRAVÁ RUKA' : 'LEVÁ RUKA', W / 2, 68);
+    // vpravo: co to dělá (obrázek)
+    if (right) drawFireball(g, 268, 112, 22);
+    else drawShieldIcon(g, 268, 112, 24);
+    g.fillStyle = '#fff';
+    g.font = PIX_FONT(13, 900);
+    g.fillText(right ? 'OHEŇ!' : 'ŠTÍT!', 268, 152);
+    g.font = PIX_FONT(18, 900);
+    g.fillText('➜', 200, 112);
+    // dole pod ovladačem: nebo pěst
+    g.fillStyle = '#c9d6ee';
+    g.font = PIX_FONT(9, 900);
+    g.fillText('nebo', 86, 172);
+    drawFist(g, 124, 172, 2, !right);
+  } else if (tutorialStep === 3) {
+    // 4/5 – tlačítka: X obtížnost (levý), A den/noc, B AR/VR (pravý)
+    pixelCard(g, 24, 52, W - 48, 134, 'rgba(8,12,22,0.66)', '#ffd633', 2);
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(13, 900);
+    g.fillText('TLAČÍTKA', W / 2, 68);
+    const key = (x: number, y: number, k: string, text: string, color: string) => {
+      g.fillStyle = '#ff3030';
+      g.fillRect(x - 9, y - 9, 18, 18);
+      g.fillStyle = '#fff';
+      g.font = PIX_FONT(11, 900);
+      g.fillText(k, x, y + 1);
+      g.fillStyle = color;
+      g.font = PIX_FONT(9, 900);
+      g.fillText(text, x, y + 20);
+    };
+    key(46, 140, 'X', 'OBTÍŽNOST', DIFF[game.diff].color);
+    key(104, 140, 'Y', '120°/360°', '#c9d6ee');
+    key(W - 112, 140, 'A', '☀ DEN/☾ NOC', '#ffd633');
+    key(W - 46, 140, 'B', 'AR/VR', '#5fe3ff');
+    g.fillStyle = '#c9d6ee';
+    g.font = PIX_FONT(8, 900);
+    g.fillText('levý', 75, 92);
+    g.fillText('pravý', W - 79, 92);
+  } else {
+    // 5/5 – co střílet
+    pixelCard(g, 24, 52, W - 48, 134, 'rgba(8,12,22,0.66)', '#ffb347', 2);
+    g.fillStyle = '#ffb347';
+    g.font = PIX_FONT(13, 900);
+    g.fillText('CO STŘÍLET?', W / 2, 68);
+    if (game.ultimate) {
+      // ULTIMATE: tříbarevný štít = všechny příšery
+      KINDS.forEach((k, i) => drawShieldIcon(g, 70 + i * 16, 112, 20, KIND_INFO[k].css));
+      g.fillStyle = '#fff';
+      g.font = PIX_FONT(18, 900);
+      g.fillText('=', 128, 112);
+      KINDS.forEach((k, i) => drawKind(g, k, 162 + i * 34, 114, 12));
+      drawFireball(g, 275, 112, 10);
+      g.fillStyle = '#3ce07a';
+      g.font = PIX_FONT(22, 900);
+      g.fillText('✔', 306, 112);
+      g.fillStyle = DIFF.ultimate.color;
+      g.font = PIX_FONT(10, 900);
+      g.fillText('ULTIMATE: MUSÍŠ STŘÍLET VŠECHNO!', W / 2, 150);
+    } else {
+      // štít má barvu → střílej příšery stejné barvy
+      drawShieldIcon(g, 92, 112, 22, KIND_INFO.red.css);
+      g.fillStyle = '#fff';
+      g.font = PIX_FONT(18, 900);
+      g.fillText('=', 140, 112);
+      drawKind(g, 'red', 185, 114, 16);
+      drawFireball(g, 245, 112, 11);
+      g.fillStyle = '#3ce07a';
+      g.font = PIX_FONT(22, 900);
+      g.fillText('✔', 290, 112);
+      g.fillStyle = '#fff';
+      g.font = PIX_FONT(10, 900);
+      g.fillText('Střílej barvu svého štítu!', W / 2, 150);
+    }
+    g.fillStyle = '#ffd633';
+    g.font = PIX_FONT(9);
+    g.fillText(`Rekord: ${game.best}`, W / 2, 172);
+  }
+  const xr = renderer.xr.isPresenting;
+  const bw = xr ? 110 : 130, bh = 40, by = H - bh - 10, gap = 8;
+  const main = over || tutorialStep >= TUTORIAL_LAST
+    ? { id: 'start', label: over ? '▶ ZNOVU' : '▶ START' }
+    : { id: 'next', label: '▶ DÁL' };
+  const row: { id: string; label: string; color?: string }[] = [];
+  if (!over && tutorialStep > 0) row.push({ id: 'back', label: '◀ ZPĚT', color: '#8fa2c0' });
+  row.push(main);
+  if (xr) row.push({ id: 'exit', label: '✕ KONEC', color: '#8fa2c0' });
+  const x0 = W / 2 - (row.length * bw + (row.length - 1) * gap) / 2;
+  menu.buttons = row.map((b, i) => ({ ...b, x: x0 + i * (bw + gap), y: by, w: bw, h: bh }));
+  if (statsBtn) menu.buttons.push({ id: 'stats', label: '🏆 STATISTIKA', color: '#ffd633', x: W - 116, y: 11, w: 94, h: 26 });
+  if (!over && tutorialStep === 0) {
+    for (const { p, x, w } of playerButtonsGeom(W)) {
+      menu.buttons.push({ id: `p:${p.id}`, label: p.name, color: p.color, active: settings.player === p.id, x, y: 93, w, h: 26 });
+    }
+  }
+  if (!over) {
+    g.fillStyle = '#8fa2c0';
+    g.font = PIX_FONT(8, 900);
+    g.fillText(`${tutorialStep + 1} / ${TUTORIAL_LAST + 1}`, W / 2, by - 6);
+  }
+  if (over || tutorialStep === 0 || tutorialStep === TUTORIAL_LAST) padDemo.show([]);
+  else if (tutorialStep === 1) padDemo.show(['right']);
+  else if (tutorialStep === 2) padDemo.show(['left']);
+  else padDemo.show(['left', 'right'], ['x_button', 'y_button', 'a_button', 'b_button']);
+  // ovladač vlevo na kartě (ruce), u tlačítek uprostřed karty
+  padDemo.position.set(tutorialStep === 3 ? 0 : -0.25, tutorialStep === 3 ? 0.1 : 0.05, 0.12);
+  menu.drawButtons();
+}
+
+let menuShownAt = 0;
+/** Hlavní tlačítko menu: DÁL, START nebo ZNOVU. */
+const backMenuButton = () => menu.buttons.find((b) => b.id === 'back' || b.id === 'close')?.id ?? null;
+const mainMenuButton = () => menu.buttons.find((b) => b.id === 'next' || b.id === 'start' || b.id === 'close')?.id ?? null;
+function showMenu(): void {
+  menu.visible = true;
+  menuShownAt = performance.now();
+  stats.visible = false;
+  placeMenuPending = true;
+  drawMenu();
+}
+
+function headPose(): { pos: THREE.Vector3; yaw: number } {
+  const pos = camera.getWorldPosition(new THREE.Vector3());
+  const d = camera.getWorldDirection(new THREE.Vector3());
+  return { pos, yaw: Math.atan2(-d.x, -d.z) };
+}
+
+let placeMenuPending = true;
+function placeMenu(): void {
+  const { pos, yaw } = headPose();
+  const dist = 1.7;
+  menu.position.set(pos.x - Math.sin(yaw) * dist, pos.y + 0.02, pos.z - Math.cos(yaw) * dist);
+  menu.lookAt(pos.x, pos.y + 0.02, pos.z);
+  if (game.state === 'menu') game.showcase(pos, yaw, 2.6);
+  placeMenuPending = false;
+}
+
+function startGame(): void {
+  sfx.unlock();
+  sfx.click();
+  menu.visible = false;
+  stats.visible = true;
+  mana.value = 1;
+  mana.locked = false;
+  weapon.ammo = CFG.ammoMax;
+  game.frontYaw = headPose().yaw;
+  game.enemyCount = settings.count;
+  game.start(worldMode, settings.startLevel);
+}
+
+// ------------------------------------------------------- lišta připnutá k pohledu
+
+/** Denní doba a AR / VR – vždy dole v zorném poli (neujíždí), v brýlích i na počítači. */
+const BAR_H = 0.045;
+const bar = new Panel(0.62, BAR_H, 640);
+bar.visible = false;
+camera.add(bar);
+
+/** Horní lišta (jen v brýlích) a pod ní statistika – obojí nahoře v zorném poli. */
+/** Rodinná statistika – otevírá se tlačítkem 🏆 RODINA v servisní liště (pod lištou, přes výhled). */
+const FAMILY_H = 0.17;
+const familyPanel = new Panel(0.26, FAMILY_H, 200);
+familyPanel.visible = false;
+camera.add(familyPanel);
+function toggleFamily(show = !familyPanel.visible): void {
+  familyPanel.visible = show;
+  if (show) {
+    const g = familyPanel.g;
+    g.clearRect(0, 0, familyPanel.canvas.width, familyPanel.canvas.height);
+    drawFamily(g, 0, 0, familyPanel.canvas.width, familyPanel.canvas.height);
+    familyPanel.tex.needsUpdate = true;
+  }
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-family]')) b.classList.toggle('primary', show);
+  drawBar();
+}
+
+function layoutHud(): void {
+  if (renderer.xr.isPresenting) {
+    // obě lišty stejně široké (0,62 m), statistika těsně pod lištou nastavení
+    stats.scale.setScalar(1);
+    bar.position.set(0, 0.3, -0.85);
+    bar.rotation.x = -0.3; // natočená k očím
+    stats.position.set(0, 0.3 - BAR_H / 2 - 0.006 - STATS_H / 2, -0.862);
+    stats.rotation.x = -0.3;
+    familyPanel.scale.setScalar(1);
+    familyPanel.position.set(0, 0.3 - BAR_H / 2 - 0.03 - FAMILY_H / 2, -0.87);
+    familyPanel.rotation.x = -0.25;
+  } else {
+    // náhled: přesně pod HTML lištou a stejně široká jako ona
+    const top = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * 0.9;
+    const k = (top * 2) / innerHeight; // metry na pixel ve vzdálenosti 0,9 m
+    const r = document.querySelector('.bar')?.getBoundingClientRect();
+    const w = r ? r.width * k : 0.62;
+    const sc = w / 0.62;
+    stats.scale.setScalar(sc);
+    stats.position.set(0, top - ((r?.bottom ?? 60) + 4) * k - (STATS_H * sc) / 2, -0.9);
+    stats.rotation.x = 0;
+    familyPanel.scale.setScalar(sc);
+    familyPanel.position.set(0, top - ((r?.bottom ?? 60) + 4) * k - (STATS_H + 0.01 + FAMILY_H / 2) * sc, -0.9);
+    familyPanel.rotation.x = 0;
+  }
+}
+layoutHud();
+addEventListener('resize', layoutHud);
+addEventListener('load', layoutHud);
+void document.fonts?.ready.then(layoutHud);
+setTimeout(layoutHud, 800);
+function drawBar(): void {
+  const g = bar.g, W = bar.canvas.width, H = bar.canvas.height;
+  g.clearRect(0, 0, W, H);
+  const tm = world.timeMode;
+  const canAR = renderer.xr.isPresenting && renderer.xr.getEnvironmentBlendMode() === 'alpha-blend';
+  // v brýlích každé nastavení jedno tlačítko, které cykluje hodnoty
+  const items: [string, string, boolean, string][] = [
+    ['time', tm === 'day' ? '☀ DEN' : tm === 'night' ? '☾ NOC' : '⟳ ZMĚNA', true, tm === 'night' ? '#8fa8ff' : '#ffd633'],
+    ['diff', DIFF[game.diff].name, true, DIFF[game.diff].color],
+    ['arc', game.arc === 120 ? '◠ 120°' : '◯ 360°', true, '#c9d6ee'],
+    ['count', `👾 ×${String(settings.count).replace('.', ',')}`, true, '#ff8a2a'],
+    ['startlv', `▶ LV ${settings.startLevel}`, true, '#5fe3ff'],
+    ['family', '🏆', familyPanel.visible, '#ffd633'],
+  ];
+  if (canAR) items.push(['ar', 'AR', worldMode === 'ar', '#5fe3ff'], ['vr', 'VR', worldMode === 'vr', '#5fe3ff']);
+  const gap = 4, w = (W - gap * (items.length - 1)) / items.length;
+  bar.buttons = items.map(([id, label, active, color], i) => ({ id, label, active, color, x: i * (w + gap), y: 1, w, h: H - 2 }));
+  bar.drawButtons();
+}
+
+function uiAction(id: string | null): boolean {
+  if (!id) return false;
+  sfx.unlock();
+  sfx.click();
+  if (statsOpen && (id === 'close' || id === 'next' || id === 'back' || id === 'start' || id === 'stats')) {
+    setStatsOpen(false); // přehled zavře ZAVŘÍT i kterákoli spoušť
+    return true;
+  }
+  if (id === 'stats') { setStatsOpen(true); return true; }
+  if (id === 'start') startGame();
+  if (id.startsWith('p:')) {
+    // výběr hráče rovnou posune tutoriál dál
+    settings.player = id.slice(2) as PlayerId;
+    saveSettings();
+    tutorialStep = 1;
+    drawMenu();
+  }
+  if (id === 'next' || id === 'back') { tutorialStep = THREE.MathUtils.clamp(tutorialStep + (id === 'next' ? 1 : -1), 0, TUTORIAL_LAST); drawMenu(); }
+  if (id === 'exit') void renderer.xr.getSession()?.end();
+  if (id === 'day' || id === 'night' || id === 'cycle') setTimeMode(id);
+  if (id === 'ar' || id === 'vr') {
+    setWorld(id);
+    settings.world = id;
+    saveSettings();
+    if (!renderer.xr.isPresenting) previewMode = id;
+  }
+  if (id === 'arc') setArc(game.arc === 120 ? 360 : 120);
+  if (id === 'time') {
+    const order: TimeMode[] = ['day', 'night', 'cycle'];
+    setTimeMode(order[(order.indexOf(world.timeMode) + 1) % order.length]);
+  }
+  if (id === 'count') setCount(COUNTS[(COUNTS.indexOf(settings.count) + 1) % COUNTS.length]);
+  if (id === 'startlv') setStartLevel((settings.startLevel % CFG.levels) + 1);
+  if (id === 'family') toggleFamily();
+  if (id === 'diff') setDifficulty(DIFFICULTIES[(DIFFICULTIES.indexOf(game.diff) + 1) % DIFFICULTIES.length]);
+  return true;
+}
+
+function setTimeMode(m: TimeMode): void {
+  world.setTimeMode(m);
+  settings.time = m;
+  saveSettings();
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-time]')) b.classList.toggle('primary', b.dataset.time === m);
+  drawBar();
+}
+
+/** Počet příšer (násobek) – platí hned, i během hry. */
+function setCount(c: number): void {
+  settings.count = c;
+  game.enemyCount = c;
+  saveSettings();
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-count]')) b.textContent = `👾 Příšer ×${String(c).replace('.', ',')}`;
+  drawBar();
+}
+
+/** Od kterého levelu začíná nová hra (ať se nemusí pokaždé hrát od jedničky). */
+function setStartLevel(n: number): void {
+  settings.startLevel = n;
+  saveSettings();
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-startlv]')) b.textContent = `▶ Start LV ${n}`;
+  drawBar();
+  if (menu.visible) drawMenu();
+}
+
+function setArc(a: SpawnArc): void {
+  game.arc = a;
+  settings.arc = a;
+  saveSettings();
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-arc]')) b.classList.toggle('primary', Number(b.dataset.arc) === a);
+  drawBar();
+}
+
+function setDifficulty(d: Difficulty): void {
+  game.setDifficulty(d);
+  settings.diff = d;
+  saveSettings();
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-diff]')) b.classList.toggle('primary', b.dataset.diff === d);
+  drawBar();
+  if (menu.visible) drawMenu();
+}
+
+// --------------------------------------------------------------- režimy
+
+/**
+ * Nastavení hry – uložené trvale v úložišti aplikace (localStorage = soubor v profilu prohlížeče
+ * / nainstalované aplikace). Přežije zavření hry i restart brýlí; smaže se jen smazáním dat webu
+ * nebo odinstalací. Výchozí: 120°, lehká, střídání dne a noci, VR svět.
+ */
+type Settings = { time: TimeMode; diff: Difficulty; arc: SpawnArc; world: WorldMode; player: PlayerId; count: number; startLevel: number };
+/** Násobky počtu příšer, které jde nastavit. */
+const COUNTS = [1, 1.5, 2, 3];
+const SETTINGS_KEY = 'fireball-settings';
+function loadSettings(): Settings {
+  const def: Settings = { time: 'cycle', diff: 'easy', arc: 120, world: 'vr', player: 'adam', count: 1, startLevel: 1 };
+  let saved: Partial<Settings> = {};
+  try { saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<Settings>; } catch { /* poškozený záznam → výchozí */ }
+  // starší verze ukládaly každou volbu zvlášť
+  const old = (k: string) => localStorage.getItem(`fireball-${k}`) ?? undefined;
+  const time = saved.time ?? (old('time') as TimeMode | undefined);
+  const diff = saved.diff ?? (old('diff') as Difficulty | undefined);
+  const arc = saved.arc ?? (old('arc') ? (Number(old('arc')) as SpawnArc) : undefined);
+  return {
+    time: time && ['day', 'night', 'cycle'].includes(time) ? time : def.time,
+    diff: diff && DIFFICULTIES.includes(diff) ? diff : def.diff,
+    arc: arc === 120 || arc === 360 ? arc : def.arc,
+    world: saved.world === 'ar' || saved.world === 'vr' ? saved.world : def.world,
+    player: PLAYERS.some((p) => p.id === saved.player) ? (saved.player as PlayerId) : def.player,
+    count: COUNTS.includes(saved.count ?? 0) ? saved.count! : def.count,
+    startLevel: Number.isInteger(saved.startLevel) && saved.startLevel! >= 1 && saved.startLevel! <= CFG.levels ? saved.startLevel! : def.startLevel,
+  };
+}
+const settings = loadSettings();
+function saveSettings(): void {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch { /* úložiště nedostupné */ }
+}
+
+/** Rodinná statistika: nejlepší výsledek každého hráče (nejvíc sestřelených příšer, nejvyšší skóre, level). */
+type FamilyBest = { kills: number; score: number; level: number; games?: number };
+const FAMILY_KEY = 'fireball-family';
+const family: Partial<Record<PlayerId, FamilyBest>> = (() => {
+  try { return JSON.parse(localStorage.getItem(FAMILY_KEY) ?? '{}') as Partial<Record<PlayerId, FamilyBest>>; } catch { return {}; }
+})();
+/** Zapíše výsledek dohrané hry; vrací true, když hráč překonal svůj rekord (sestřelených). */
+function recordFamily(): boolean {
+  const cur = family[settings.player] ?? { kills: 0, score: 0, level: 0 };
+  const better = game.kills > cur.kills;
+  family[settings.player] = {
+    kills: Math.max(cur.kills, game.kills),
+    score: Math.max(cur.score, game.score),
+    level: Math.max(cur.level, game.won ? CFG.levels : game.level),
+    games: (cur.games ?? 0) + 1,
+  };
+  try { localStorage.setItem(FAMILY_KEY, JSON.stringify(family)); } catch { /* úložiště nedostupné */ }
+  return better;
+}
+let familyRecord = false;
+
+let worldMode: WorldMode = 'vr';
+function setWorld(mode: WorldMode): void {
+  worldMode = mode;
+  world.setMode(mode);
+  game.setMode(mode);
+  // náhled AR na počítači: tmavé „pokojové“ pozadí místo passthrough
+  scene.background = mode === 'ar' && !renderer.xr.isPresenting ? new THREE.Color(0x2b2f36) : null;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-preview]')) b.classList.toggle('primary', b.dataset.preview === mode);
+  drawBar();
+}
+setWorld(settings.world);
+setTimeMode(settings.time);
+setArc(settings.arc);
+setDifficulty(settings.diff);
+setCount(settings.count);
+setStartLevel(settings.startLevel);
+
+// --------------------------------------------------------- ovladače (XR)
+
+interface Hand {
+  ray: THREE.Group;
+  grip: THREE.Group;
+  line: THREE.Line;
+  source: XRInputSource | null;
+  /** Tento stisk spouště patřil tlačítku (UI), ne hře. */
+  ui: boolean;
+  /** Sledování rukou: kostra ruky a stav pěsti. */
+  handSpace: THREE.XRHandSpace;
+  fist: boolean;
+}
+const hands: Hand[] = [];
+const handFactory = new XRHandModelFactory();
+const handModels: THREE.Object3D[] = [];
+
+/**
+ * Pěst z kostry ruky: průměrná vzdálenost špiček 4 prstů od zápěstí (otevřená dlaň ~17 cm, pěst ~8 cm).
+ * Hystereze, ať pěst „necvaká“. null = ruka se nesleduje.
+ */
+function detectFist(h: Hand): boolean | null {
+  const j = h.handSpace.joints;
+  const wrist = j['wrist'];
+  if (!h.source?.hand || !wrist || !wrist.visible) return null;
+  let sum = 0, n = 0;
+  for (const name of ['index-finger-tip', 'middle-finger-tip', 'ring-finger-tip', 'pinky-finger-tip'] as const) {
+    const t = j[name];
+    if (!t?.visible) continue;
+    sum += t.position.distanceTo(wrist.position);
+    n++;
+  }
+  if (n < 3) return null;
+  const d = sum / n;
+  return h.fist ? d < 0.115 : d < 0.095;
+}
+const raycaster = new THREE.Raycaster();
+const tmpM = new THREE.Matrix4();
+
+function aimRay(h: Hand): void {
+  tmpM.identity().extractRotation(h.ray.matrixWorld);
+  raycaster.ray.origin.setFromMatrixPosition(h.ray.matrixWorld);
+  raycaster.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+}
+/** Tlačítko pod paprskem (menu nebo připnutá lišta). */
+function uiUnder(): { panel: Panel; id: string } | null {
+  for (const panel of [bar, menu]) {
+    if (!panel.visible) continue;
+    const id = panel.buttonAt(raycaster.intersectObject(panel, false)[0]?.uv);
+    if (id) return { panel, id };
+  }
+  return null;
+}
+
+for (let i = 0; i < 2; i++) {
+  const ray = renderer.xr.getController(i);
+  const grip = renderer.xr.getControllerGrip(i);
+  const line = new THREE.Line(
+    new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]),
+    new THREE.LineBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.7, toneMapped: false }),
+  );
+  line.scale.z = 3;
+  ray.add(line);
+  const handSpace = renderer.xr.getHand(i);
+  const handModel = handFactory.createHandModel(handSpace, 'spheres');
+  handModels.push(handModel);
+  handSpace.add(handModel);
+  scene.add(handSpace);
+  const hand: Hand = { ray, grip, line, source: null, ui: false, handSpace, fist: false };
+  ray.addEventListener('connected', (e) => {
+    hand.source = (e as unknown as { data: XRInputSource }).data;
+    attachHands();
+  });
+  ray.addEventListener('disconnected', () => { hand.source = null; hand.fist = false; attachHands(); });
+  ray.addEventListener('selectstart', () => {
+    sfx.unlock();
+    aimRay(hand);
+    hand.ui = uiAction(uiUnder()?.id ?? null);
+    // tutoriál: pravá spoušť (i štípnutí pravou) = DÁL / START, levá = ZPĚT → dá se rychle proklikat
+    // po konci hry jen pravá spoušť a až po 1 s (ať se nespustí omylem, když ještě držíš spoušť)
+    if (!hand.ui && game.state === 'menu' && menu.visible) {
+      hand.ui = uiAction(isShieldHand(hand) ? backMenuButton() : mainMenuButton());
+    } else if (!hand.ui && game.state === 'over' && menu.visible && !isShieldHand(hand) && !hand.source?.hand
+      && performance.now() - menuShownAt > 1000) {
+      hand.ui = uiAction(mainMenuButton());
+    }
+    // holé ruce ve hře ovládá pěst (štípnutí jen kliká na tlačítka)
+    if (hand.ui || game.state !== 'play' || hand.source?.hand) return;
+    if (isShieldHand(hand)) setShieldHeld(true);
+    else triggerDown(hand);
+  });
+  ray.addEventListener('selectend', () => {
+    const ui = hand.ui;
+    hand.ui = false;
+    if (ui || hand.source?.hand) return;
+    if (isShieldHand(hand)) setShieldHeld(false);
+    else if (weapon.hand === hand) triggerUp();
+  });
+  scene.add(ray, grip);
+  hands.push(hand);
+}
+
+const byHand = (h: XRHandedness) => hands.find((x) => x.source?.handedness === h);
+const isShieldHand = (h: Hand) => h.source?.handedness === 'left';
+
+/** Štít do levé ruky, ohnivou kostku do pravé (podle handedness ovladače / ruky). */
+function attachHands(): void {
+  if (!renderer.xr.isPresenting) return;
+  const left = byHand('left'), right = byHand('right');
+  if (left) {
+    left.grip.add(shield.group);
+    shield.group.position.set(0, 0.03, -0.08);
+    shield.group.rotation.set(0, 0, 0);
+  } else shield.group.removeFromParent();
+  if (right) {
+    right.grip.add(orb);
+    orb.position.set(0, 0.01, -0.17); // špička hůlky před rukou, rukojeť v dlani
+    orb.rotation.set(0, 0, 0);
+  } else orb.removeFromParent();
+}
+
+/** Hůlka: v klidu šikmo, při střelbě se napřímí ke středu, cukne (zpětný ráz) a jiskří. */
+const wand = { aim: 0, kick: 0, lastShot: 0, sparkT: 0 };
+const WAND_IDLE = { pos: new THREE.Vector3(0.3, -0.2, -0.75), rot: new THREE.Euler(0.45, -0.35, 0) };
+const WAND_AIM = { pos: new THREE.Vector3(0.16, -0.13, -0.62), rot: new THREE.Euler(0.16, -0.2, 0) };
+const tipPos = new THREE.Vector3();
+const SPARK_GOLD = new THREE.Color(1, 0.8, 0.3), SPARK_FIRE = new THREE.Color(1, 0.45, 0.1), SPARK_MAGIC = new THREE.Color(0.7, 0.45, 1);
+function updateWand(dt: number, xr: boolean): void {
+  const firing = weapon.down || performance.now() - wand.lastShot < 350;
+  wand.aim += ((firing ? 1 : 0) - wand.aim) * (1 - Math.pow(0.0005, dt));
+  wand.kick *= Math.pow(0.002, dt);
+  if (!orb.parent) return;
+  if (!xr) {
+    const a = THREE.MathUtils.smoothstep(wand.aim, 0, 1);
+    orb.position.lerpVectors(WAND_IDLE.pos, WAND_AIM.pos, a);
+    orb.position.z += 0.05 * wand.kick;
+    orb.rotation.set(
+      THREE.MathUtils.lerp(WAND_IDLE.rot.x, WAND_AIM.rot.x, a) - 0.25 * wand.kick,
+      THREE.MathUtils.lerp(WAND_IDLE.rot.y, WAND_AIM.rot.y, a),
+      0,
+    );
+  } else {
+    // v ruce míří hůlka tam, kam ovladač; jen zpětný ráz
+    orb.position.set(0, 0.01, -0.17 + 0.035 * wand.kick);
+    orb.rotation.set(-0.3 * wand.kick, 0, 0);
+  }
+  // jiskry ze špičky: v klidu občas zlatá, při střelbě hustě oheň + kouzlo
+  wand.sparkT -= dt;
+  if (wand.sparkT <= 0) {
+    orb.getWorldPosition(tipPos);
+    if (firing) {
+      particles.emit(tipPos, SPARK_FIRE, 2, 0.8, 0.35);
+      particles.emit(tipPos, SPARK_MAGIC, 1, 0.9, 0.55);
+      wand.sparkT = 0.03;
+    } else {
+      particles.emit(tipPos, Math.random() < 0.5 ? SPARK_GOLD : SPARK_MAGIC, 1, 0.25, 0.7);
+      wand.sparkT = 0.12;
+    }
+  }
+}
+
+/** Léčení: kolem hráče stoupá spirála zelených a zlatých kouzelných jiskřiček. */
+const HEAL_GREEN = new THREE.Color(0.3, 1, 0.5), HEAL_GOLD = new THREE.Color(1, 0.85, 0.35);
+function healSparkle(): void {
+  const head = camera.getWorldPosition(new THREE.Vector3());
+  const fwd = camera.getWorldDirection(new THREE.Vector3()).setY(0).normalize();
+  const yaw0 = Math.atan2(fwd.x, fwd.z);
+  for (let i = 0; i < 16; i++) {
+    const a = yaw0 + (i / 16) * Math.PI * 2;
+    const r = 0.45 + Math.random() * 0.15;
+    const p = new THREE.Vector3(head.x + Math.sin(a) * r, head.y - 0.7 + (i / 16) * 0.6, head.z + Math.cos(a) * r);
+    particles.emit(p, i % 2 ? HEAL_GREEN : HEAL_GOLD, 2, 0.25, 0.9, 1, 1.4);
+  }
+}
+
+function fireFrom(hand: Hand | null): boolean {
+  let origin: THREE.Vector3, dir: THREE.Vector3;
+  if (hand) {
+    origin = orb.parent ? orb.getWorldPosition(new THREE.Vector3()) : hand.ray.getWorldPosition(new THREE.Vector3());
+    dir = new THREE.Vector3(0, 0, -1).applyQuaternion(hand.ray.getWorldQuaternion(new THREE.Quaternion()));
+  } else {
+    // počítač: z koule ke středu zaměřovače
+    origin = orb.getWorldPosition(new THREE.Vector3());
+    dir = camera.getWorldPosition(new THREE.Vector3()).add(camera.getWorldDirection(new THREE.Vector3()).multiplyScalar(40)).sub(origin);
+  }
+  const ok = game.fire(origin, dir);
+  if (ok) { wand.kick = 1; wand.lastShot = performance.now(); }
+  if (ok && hand) pulse(hand.source?.handedness ?? 'right', 0.35, 30);
+  return ok;
+}
+
+function pulse(handedness: XRHandedness, intensity: number, ms: number): void {
+  const gp = byHand(handedness)?.source?.gamepad as (Gamepad & { hapticActuators?: { pulse(v: number, d: number): void }[] }) | undefined;
+  gp?.hapticActuators?.[0]?.pulse(intensity, ms);
+}
+
+renderer.xr.addEventListener('sessionstart', () => {
+  sfx.unlock();
+  layoutHud();
+  setWorld(xrStartMode);
+  bar.visible = true;
+  attachHands();
+  game.state = 'menu';
+  game.clear(false);
+  showMenu();
+});
+renderer.xr.addEventListener('sessionend', () => {
+  setWorld(previewMode);
+  camera.position.set(0, 1.6, 0);
+  attachDesktop();
+  bar.visible = false;
+  layoutHud();
+  mana.held = false;
+  game.state = 'menu';
+  game.clear(false);
+  showMenu();
+});
+
+// tlačítka Hrát v AR / VR – obojí jako AR relace (pokud jde), VR = neprůhledný svět → přepínání za běhu
+let xrStartMode: WorldMode = 'ar';
+const note = document.querySelector<HTMLElement>('[data-note]')!;
+async function setupXR(): Promise<void> {
+  const xr = navigator.xr;
+  if (!xr) { note.textContent = window.isSecureContext ? 'WebXR není k dispozici – jen náhled' : 'XR vyžaduje HTTPS'; return; }
+  const arOk = await xr.isSessionSupported('immersive-ar').catch(() => false);
+  const vrOk = await xr.isSessionSupported('immersive-vr').catch(() => false);
+  for (const mode of ['ar', 'vr'] as const) {
+    const btn = document.querySelector<HTMLButtonElement>(`[data-xr=${mode}]`)!;
+    btn.hidden = !(arOk || (mode === 'vr' && vrOk));
+    if (!btn.hidden) document.querySelector<HTMLElement>('[data-enter-xr]')?.removeAttribute('hidden');
+    layoutHud();
+    btn.onclick = async () => {
+      sfx.unlock();
+      xrStartMode = mode;
+      try {
+        const s = await xr.requestSession(arOk ? 'immersive-ar' : 'immersive-vr', {
+          requiredFeatures: ['local-floor'], optionalFeatures: ['hand-tracking'],
+        });
+        await renderer.xr.setSession(s);
+      } catch (err) {
+        console.error(err);
+        note.textContent = 'Spuštění XR selhalo';
+      }
+    };
+  }
+}
+void setupXR();
+
+// ------------------------------------------------------ náhled v prohlížeči
+
+let previewMode: WorldMode = settings.world;
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-preview]')) {
+  b.onclick = () => {
+    previewMode = b.dataset.preview as WorldMode;
+    setWorld(previewMode);
+    settings.world = previewMode;
+    saveSettings();
+    game.state = 'menu';
+    game.clear(false);
+    showMenu();
+  };
+}
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-time]')) b.onclick = () => setTimeMode(b.dataset.time as TimeMode);
+document.querySelector<HTMLButtonElement>('[data-count]')!.onclick = () => { sfx.unlock(); sfx.click(); setCount(COUNTS[(COUNTS.indexOf(settings.count) + 1) % COUNTS.length]); };
+document.querySelector<HTMLButtonElement>('[data-startlv]')!.onclick = () => { sfx.unlock(); sfx.click(); setStartLevel((settings.startLevel % CFG.levels) + 1); };
+/** Celá obrazovka v prohlížeči (tlačítko v liště nebo klávesa F). */
+function toggleFullscreen(): void {
+  if (document.fullscreenElement) void document.exitFullscreen();
+  else void document.documentElement.requestFullscreen?.().catch(() => {});
+}
+/** Úvodní obrazovka: VSTOUPIT DO HRY = celá obrazovka + zvuk; HRÁT V BRÝLÍCH = rovnou XR (je-li k dispozici). */
+const intro = document.querySelector<HTMLElement>('[data-intro]');
+function enterGame(): void {
+  if (!intro || intro.hidden) return;
+  intro.hidden = true;
+  sfx.unlock();
+  sfx.click();
+  if (!document.fullscreenElement) void document.documentElement.requestFullscreen?.().catch(() => {});
+}
+document.querySelector<HTMLButtonElement>('[data-enter]')?.addEventListener('click', enterGame);
+
+/** Pixel-art animace na černé úvodní obrazovce: hvězdy, jiskry, štít, hůlka, létající fireballs a příšerky. */
+(function introArt(): void {
+  const cv = document.querySelector<HTMLCanvasElement>('[data-intro-art]');
+  const g = cv?.getContext('2d');
+  if (!cv || !g || !intro) return;
+  const W = cv.width, H = cv.height;
+  const rnd = (a: number, b: number) => a + Math.random() * (b - a);
+  const stars = Array.from({ length: 70 }, () => ({ x: rnd(0, W) | 0, y: rnd(0, H * 0.75) | 0, p: rnd(0, 6) }));
+  const embers = Array.from({ length: 40 }, () => ({ x: rnd(0, W), y: rnd(0, H), v: rnd(6, 18), c: Math.random() }));
+  // kostičkový golem jako ve hře: hranatá hlava, ruce do stran, nohy
+  const MON = ['...XXXX...', '...oXXo...', '...XXXX...', 'XXXXXXXXXX', 'X..XXXX..X', 'X..XXXX..X', '...X..X...', '...X..X...'];
+  const monColors = [['#3a9dff', '#0b2a55'], ['#ff3347', '#4a0a12'], ['#3ce07a', '#0b3d1e']];
+  const shots: { x: number; y: number; vx: number; vy: number }[] = [];
+  let next = 0.6, last = performance.now();
+  const monster = (x: number, y: number, k: number) => {
+    const [body, eye] = monColors[k];
+    MON.forEach((row, j) => [...row].forEach((ch, i) => {
+      if (ch === '.') return;
+      g.fillStyle = ch === 'o' ? eye : body;
+      g.fillRect(Math.round(x + i * 2), Math.round(y + j * 2), 2, 2);
+    }));
+  };
+  const frame = (now: number) => {
+    if (intro.hidden) return; // po vstupu do hry animace skončí
+    const dt = Math.min(0.05, (now - last) / 1000), t = now / 1000;
+    last = now;
+    g.fillStyle = '#000';
+    g.fillRect(0, 0, W, H);
+    for (const s of stars) {
+      const a = 0.35 + 0.65 * Math.max(0, Math.sin(t * 1.7 + s.p));
+      g.fillStyle = `rgba(255,255,255,${a.toFixed(2)})`;
+      g.fillRect(s.x, s.y, 1, 1);
+    }
+    // jiskry stoupají zespodu
+    for (const e of embers) {
+      e.y -= e.v * dt;
+      if (e.y < -2) { e.y = H + 2; e.x = rnd(0, W); }
+      g.fillStyle = e.c < 0.5 ? '#ff8a2a' : e.c < 0.8 ? '#ffd633' : '#e8361e';
+      g.globalAlpha = Math.min(1, e.y / H + 0.2);
+      g.fillRect(Math.round(e.x + Math.sin(t * 2 + e.c * 9) * 2), Math.round(e.y), 1, 1);
+    }
+    g.globalAlpha = 1;
+    // pixelová zem
+    for (let x = 0; x < W; x += 4) {
+      const h = 6 + Math.round(3 * Math.sin(x * 0.07) + 2 * Math.sin(x * 0.19));
+      g.fillStyle = '#1d3a14';
+      g.fillRect(x, H - h, 4, h);
+      g.fillStyle = '#3c7a26';
+      g.fillRect(x, H - h, 4, 2);
+    }
+    // štít vlevo, hůlka vpravo
+    drawShieldIcon(g, 46, 118 + Math.round(Math.sin(t * 1.4) * 2), 20);
+    const wx = 272, wy = 128 + Math.round(Math.sin(t * 1.8) * 2);
+    for (let k = 0; k < 14; k++) { g.fillStyle = k % 4 === 3 ? '#ffd633' : '#7a4a22'; g.fillRect(wx + k, wy + k * 2, 2, 2); }
+    g.fillStyle = Math.sin(t * 8) > 0 ? '#fff6b0' : '#ffd633';
+    g.fillRect(wx - 2, wy - 2, 4, 4);
+    // fireballs z hůlky na příšerky
+    next -= dt;
+    if (next <= 0) { next = rnd(0.5, 1.2); shots.push({ x: wx, y: wy, vx: rnd(-150, -90), vy: rnd(-50, -15) }); }
+    for (let i = shots.length - 1; i >= 0; i--) {
+      const s = shots[i];
+      s.x += s.vx * dt; s.y += s.vy * dt;
+      for (let k = 1; k <= 4; k++) { g.fillStyle = k < 3 ? '#ff8a2a' : '#e8361e'; g.globalAlpha = 1 - k * 0.2; g.fillRect(Math.round(s.x - s.vx * 0.012 * k), Math.round(s.y - s.vy * 0.012 * k), 2, 2); }
+      g.globalAlpha = 1;
+      drawFireball(g, s.x, s.y, 5);
+      if (s.x < -10 || s.y < -10) shots.splice(i, 1);
+    }
+    // tři příšerky poletují nahoře
+    for (let k = 0; k < 3; k++) monster(70 + k * 70 + Math.sin(t * 0.9 + k * 2) * 18, 22 + Math.sin(t * 1.6 + k) * 6 + (k === 1 ? 8 : 0), k);
+    requestAnimationFrame(frame);
+  };
+  requestAnimationFrame(frame);
+})();
+document.querySelector<HTMLButtonElement>('[data-enter-xr]')?.addEventListener('click', () => {
+  if (intro) intro.hidden = true;
+  document.querySelector<HTMLButtonElement>(`[data-xr=${settings.world}]`)?.click();
+});
+// Enter na úvodní obrazovce jen vstoupí do hry (neposune tutoriál)
+addEventListener('keydown', (e) => {
+  if (intro && !intro.hidden && (e.code === 'Enter' || e.code === 'Space')) { e.preventDefault(); e.stopImmediatePropagation(); enterGame(); }
+}, true);
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-fullscreen]')) b.onclick = () => { sfx.unlock(); sfx.click(); toggleFullscreen(); b.blur(); };
+document.addEventListener('fullscreenchange', () => {
+  const on = !!document.fullscreenElement;
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-fullscreen]')) {
+    b.textContent = on ? '⛶ Zmenšit' : '⛶ Celá obrazovka';
+    b.classList.toggle('primary', on);
+  }
+  setTimeout(layoutHud, 50);
+});
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-family]')) b.onclick = () => { sfx.unlock(); sfx.click(); toggleFamily(); };
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-arc]')) b.onclick = () => { sfx.unlock(); sfx.click(); setArc(Number(b.dataset.arc) as SpawnArc); };
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-diff]')) b.onclick = () => { sfx.unlock(); sfx.click(); setDifficulty(b.dataset.diff as Difficulty); };
+
+/** Na počítači: kostka vpravo dole, štít vlevo dole (mezerník / pravé tlačítko = zvednout před sebe). */
+function attachDesktop(): void {
+  camera.add(orb, shield.group);
+  orb.position.set(0.3, -0.2, -0.75);
+  orb.rotation.set(0.45, -0.35, 0); // hůlka šikmo z pravého dolního rohu
+  shield.group.position.set(-0.55, -0.26, -1.0);
+  shield.group.rotation.set(0, 0.5, 0);
+}
+attachDesktop();
+
+const look = { yaw: 0, pitch: 0, tYaw: 0, tPitch: 0 };
+const ndc = (e: MouseEvent) => new THREE.Vector2((e.clientX / innerWidth) * 2 - 1, -((e.clientY / innerHeight) * 2 - 1));
+addEventListener('pointermove', (e) => {
+  if (renderer.xr.isPresenting) return;
+  const p = ndc(e);
+  // v menu se kamera neotáčí – myší se míří na tlačítka (rozhlížení jen během hry)
+  if (!menu.visible) {
+    look.tYaw = -p.x * Math.PI; // šířka okna = celých 360° (okraje = otočení o 180° doleva / doprava)
+    look.tPitch = p.y * 0.55 + 0.05;
+  }
+  if (menu.visible) {
+    raycaster.setFromCamera(p, camera);
+    const id = menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
+    if (id !== menu.hover) { menu.hover = id; drawMenu(); }
+  }
+});
+renderer.domElement.addEventListener('contextmenu', (e) => e.preventDefault());
+// mousedown/mouseup (ne pointer*): hlásí každé tlačítko zvlášť → jde držet štít (pravé) a zároveň střílet (levé)
+renderer.domElement.addEventListener('mousedown', (e) => {
+  if (renderer.xr.isPresenting) return;
+  sfx.unlock();
+  if (e.button === 2 && game.state === 'menu') { uiAction(backMenuButton()); return; } // tutoriál: pravé tl. = ZPĚT
+  if (e.button === 2) return setShieldHeld(true);
+  if (game.state !== 'play') {
+    raycaster.setFromCamera(ndc(e), camera);
+    const id = menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
+    // tutoriál: klik kamkoli = DÁL / START
+    uiAction(id ?? (game.state === 'menu' && e.button === 0 ? mainMenuButton() : null));
+    return;
+  }
+  triggerDown(null);
+});
+addEventListener('mouseup', (e) => {
+  if (e.button === 2) setShieldHeld(false);
+  else if (e.button === 0) triggerUp();
+});
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') setShieldHeld(true);
+  if (e.code === 'KeyF' && !e.repeat && !renderer.xr.isPresenting) toggleFullscreen();
+  if (e.code === 'Enter' && game.state === 'play' && game.skipBreak()) sfx.click();
+  // simulace tlačítek ovladače v prohlížeči: A = den/noc/změna, B = AR/VR, X = obtížnost
+  if (!e.repeat && !renderer.xr.isPresenting) {
+    if (e.code === 'KeyA') {
+      const order: TimeMode[] = ['day', 'night', 'cycle'];
+      uiAction(order[(order.indexOf(world.timeMode) + 1) % order.length]);
+    }
+    if (e.code === 'KeyB') uiAction(worldMode === 'ar' ? 'vr' : 'ar');
+    if (e.code === 'KeyX') uiAction('diff');
+    if (e.code === 'KeyY' || e.code === 'KeyZ') uiAction('arc'); // Z = Y na české klávesnici
+  }
+  if (e.code === 'Enter' && game.state !== 'play' && !renderer.xr.isPresenting) {
+    if (game.state === 'menu' && tutorialStep < TUTORIAL_LAST) uiAction('next');
+    else startGame();
+  }
+});
+addEventListener('keyup', (e) => { if (e.code === 'Space') setShieldHeld(false); });
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+// ---------------------------------------------------------------- smyčka
+
+const clock = new THREE.Clock();
+const head = new THREE.Vector3();
+let shieldPose = 0; // 0 = spuštěný, 1 = zvednutý (plynule)
+const padPrev = { a: false, b: false, x: false, y: false };
+
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const xr = renderer.xr.isPresenting;
+  const shieldUp = updateMana(dt);
+  shieldPose += ((shieldUp ? 1 : 0) - shieldPose) * (1 - Math.pow(0.0002, dt));
+
+  if (!xr) {
+    // náhled: plynulé rozhlížení myší, štít se zvedá před obličej
+    const k = 1 - Math.pow(0.002, dt);
+    look.yaw += (look.tYaw - look.yaw) * k;
+    look.pitch += (look.tPitch - look.pitch) * k;
+    camera.rotation.set(look.pitch, look.yaw, 0);
+    shield.group.position.set(THREE.MathUtils.lerp(-0.55, 0, shieldPose), THREE.MathUtils.lerp(-0.26, -0.06, shieldPose), THREE.MathUtils.lerp(-1, -0.8, shieldPose));
+    shield.group.rotation.y = THREE.MathUtils.lerp(0.5, 0, shieldPose);
+  } else {
+    // holé ruce: pěst levé = štít, pěst pravé = střelba
+    for (const h of hands) {
+      const fist = detectFist(h);
+      if (fist === null || fist === h.fist) continue;
+      h.fist = fist;
+      if (game.state !== 'play') continue;
+      if (isShieldHand(h)) setShieldHeld(fist);
+      else if (fist) triggerDown(h);
+      else if (weapon.hand === h) triggerUp();
+    }
+    for (const m of handModels) m.visible = worldMode === 'vr'; // v AR jsou vidět skutečné ruce
+    // tlačítka na pravém ovladači: A = den / noc / změna, B = AR / VR
+    const gp = byHand('right')?.source?.gamepad;
+    const a = !!gp?.buttons[4]?.pressed, b = !!gp?.buttons[5]?.pressed;
+    if (a && !padPrev.a) {
+      const order: TimeMode[] = ['day', 'night', 'cycle'];
+      uiAction(order[(order.indexOf(world.timeMode) + 1) % order.length]);
+      pulse('right', 0.3, 25);
+    }
+    if (b && !padPrev.b && renderer.xr.getEnvironmentBlendMode() === 'alpha-blend') {
+      uiAction(worldMode === 'ar' ? 'vr' : 'ar');
+      pulse('right', 0.3, 25);
+    }
+    // levý ovladač: X = obtížnost
+    const lgp = byHand('left')?.source?.gamepad;
+    const x = !!lgp?.buttons[4]?.pressed, y = !!lgp?.buttons[5]?.pressed;
+    // Y = odkud létají příšery (120° zepředu / 360° kolem dokola)
+    if (y && !padPrev.y) {
+      uiAction('arc');
+      pulse('left', 0.3, 25);
+    }
+    if (x && !padPrev.x) {
+      uiAction('diff');
+      pulse('left', 0.3, 25);
+    }
+    padPrev.a = a; padPrev.b = b; padPrev.x = x; padPrev.y = y;
+  }
+  updateWeapon(dt);
+  // štít má barvu aktuálního cíle (co střílet)
+  // pole štítu má barvu cíle (ULTIMATE: modrá | červená | zelená)
+  shield.setLook(game.state !== 'play' ? null : game.ultimate ? 'tri' : game.target);
+  // štít: zvednutý = plně svítí; spuštěný = jen slabý obrys (nechrání)
+  // štít je i zvednutý průsvitný – je přes něj vidět
+  shield.face.opacity = 0.3 + 0.14 * shieldPose;
+  shield.rim.opacity = 0.3 + 0.7 * shieldPose;
+  // zvednutý štít se zvětší (i jeho ochranná plocha) – hráč je opravdu schovaný za ním
+  shield.group.scale.setScalar(0.8 + (xr ? 0.75 : 0.6) * shieldPose);
+
+  camera.updateMatrixWorld();
+  if (placeMenuPending) placeMenu();
+  padDemo.update(dt);
+  camera.getWorldPosition(head);
+
+  // paprsky: v menu oba, při hře krátký zaměřovací z pravé ruky (a k liště, když na ni míříš)
+  let menuHover: string | null = null, barHover: string | null = null;
+  for (const h of hands) {
+    if (!h.source) continue;
+    aimRay(h);
+    const ui = uiUnder();
+    if (ui?.panel === menu) menuHover ??= ui.id;
+    if (ui?.panel === bar) barHover ??= ui.id;
+    const playing = game.state === 'play';
+    h.line.visible = !playing || !isShieldHand(h) || !!ui;
+    h.line.scale.z = playing && !ui ? 1.2 : 3;
+    (h.line.material as THREE.LineBasicMaterial).opacity = playing && !ui ? 0.25 : 0.7;
+  }
+  if (xr && menuHover !== menu.hover && menu.visible) { menu.hover = menuHover; drawMenu(); }
+  if (xr && barHover !== bar.hover) { bar.hover = barHover; drawBar(); }
+
+  game.night = world.night;
+  game.update(dt, head, shieldUp && shield.group.parent ? shield.group : null);
+  world.update(dt);
+  particles.update(dt);
+  if (world.timeMode === 'cycle' && Math.random() < 0.01) drawBar();
+
+  // efekty
+  flashA = Math.max(0, flashA - dt * 1.8);
+  flash.material.opacity = flashA;
+  flash.visible = flashA > 0.001;
+  shieldFlash = Math.max(0, shieldFlash - dt * 4);
+  shield.flash.opacity = shieldFlash * 0.6;
+  updateWand(dt, xr);
+  orb.getObjectByName('glow')!.scale.setScalar(0.13 + 0.025 * Math.sin(performance.now() / 90) + 0.12 * wand.kick + 0.05 * wand.aim);
+  orb.getObjectByName('core')!.rotation.y += dt * 3;
+  bannerT -= dt;
+  banner.visible = bannerT > 0;
+  banner.material.opacity = THREE.MathUtils.clamp(bannerT / 0.4, 0, 1);
+  if (game.state === 'play') {
+    statsT += dt;
+    if (statsT > 0.08) { drawStats(); statsT = 0; }
+  }
+
+  renderer.render(scene, camera);
+});
+
+showMenu();
