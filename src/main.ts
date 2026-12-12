@@ -107,8 +107,8 @@ camera.add(stats);
  * Pod pruhem: koho střílet – ikona červené, zelené nebo modré příšery (ULTIMATE = všechny tři).
  * Je to dítě pruhu → v brýlích i v okně sedí vždy přesně pod ním a je vidět jen během hry.
  */
-const TARGET_W = 0.44, TARGET_H = 0.07;
-const targetPanel = new Panel(TARGET_W, TARGET_H, 880);
+const TARGET_W = 0.6, TARGET_H = 0.07;
+const targetPanel = new Panel(TARGET_W, TARGET_H, 1200);
 targetPanel.position.set(0, -STATS_H / 2 - 0.004 - TARGET_H / 2, 0);
 targetPanel.renderOrder = 61;
 stats.add(targetPanel);
@@ -116,7 +116,7 @@ let targetKey = '';
 function drawTarget(): void {
   // rekord (pro aktuální obtížnost): když ho právě překonáváš, roste se skóre
   const record = Math.max(game.best, game.score), newRecord = game.score > game.best && game.best > 0;
-  const key = `${game.ultimate ? 'all' : game.target}|${record}|${newRecord}`;
+  const key = `${game.ultimate ? 'all' : game.target}|${game.score}|${record}|${newRecord}`;
   if (key === targetKey) return;
   targetKey = key;
   const g = targetPanel.g, W = targetPanel.canvas.width, H = targetPanel.canvas.height;
@@ -131,10 +131,11 @@ function drawTarget(): void {
   g.font = PIX_FONT(34, 900);
   const tw = g.measureText(label).width;
   const rec = newRecord ? `★ NOVÝ REKORD ${record}` : `★ REKORD ${record}`;
+  const sc = `SKÓRE ${game.score}`;
   g.font = PIX_FONT(28, 900);
-  const rw = g.measureText(rec).width;
+  const rw = g.measureText(rec).width, sw = g.measureText(sc).width;
   g.font = PIX_FONT(34, 900);
-  const total = kinds.length * step - 14 + 18 + tw + 34 + rw;
+  const total = kinds.length * step - 14 + 18 + tw + 34 + sw + 30 + rw;
   let x = (W - total) / 2 + r;
   for (const k of kinds) { drawKind(g, k, x, H / 2, r); x += step; }
   x += 18 - 14 - r;
@@ -143,9 +144,13 @@ function drawTarget(): void {
   g.strokeText(label, x, H / 2 + 2);
   g.fillStyle = color;
   g.fillText(label, x, H / 2 + 2);
-  // vedle: rekord – vždy vidět
+  // vedle: tvoje skóre a rekord – vždy vidět
   x += tw + 34;
   g.font = PIX_FONT(28, 900);
+  g.strokeText(sc, x, H / 2 + 2);
+  g.fillStyle = '#ffffff';
+  g.fillText(sc, x, H / 2 + 2);
+  x += sw + 30;
   g.strokeText(rec, x, H / 2 + 2);
   g.fillStyle = newRecord ? '#ffffff' : '#ffd633';
   g.fillText(rec, x, H / 2 + 2);
