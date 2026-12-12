@@ -23,6 +23,10 @@ renderer.xr.setReferenceSpaceType('local-floor');
 renderer.xr.setFoveation(0.6);
 document.body.prepend(renderer.domElement);
 
+/** Vyšla nová verze hry (viz checkUpdate) → tlačítka UPDATE blikají. Nahoře, protože lišty se kreslí už při startu. */
+let updateReady = false;
+const blinkOn = () => Math.floor(performance.now() / 450) % 2 === 0;
+
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, innerWidth / innerHeight, 0.03, 6000);
 camera.rotation.order = 'YXZ';
@@ -221,6 +225,19 @@ function showBanner(big: string, small: string, color: string): void {
 
 const menu = new Panel(1.3, 0.92, 360);
 scene.add(menu);
+/** ⟳ UPDATE vlevo nahoře na kartě menu (vlastní plátno → bliká, když je nová verze, bez překreslování menu). */
+const MENU_PX = 1.3 / 360; // metry na pixel plátna menu
+const menuUpdate = new Panel(70 * MENU_PX, 26 * MENU_PX, 140);
+menuUpdate.position.set(-0.65 + (6 + 35) * MENU_PX, 0.46 - (11 + 13) * MENU_PX, 0.002);
+menuUpdate.renderOrder = 61;
+menu.add(menuUpdate);
+function drawMenuUpdate(): void {
+  const g = menuUpdate.g, W = menuUpdate.canvas.width, H = menuUpdate.canvas.height;
+  g.clearRect(0, 0, W, H);
+  const lit = updateReady ? blinkOn() : false;
+  menuUpdate.buttons = [{ id: 'update', label: updateReady ? '⟳ NOVÁ!' : '⟳ UPDATE', color: '#3ce07a', active: lit, x: 1, y: 1, w: W - 2, h: H - 2 }];
+  menuUpdate.drawButtons();
+}
 
 /** Kdo hraje (rodina). */
 type PlayerId = 'adam' | 'eva' | 'vilik' | 'tata' | 'mama';
@@ -394,7 +411,7 @@ function drawMenu(): void {
   // titulek
   // na začátku a po hře je vedle titulku tlačítko STATISTIKA (jen cíleným kliknutím paprskem / myší)
   const statsBtn = over || tutorialStep === 0 || statsOpen;
-  const tx0 = statsBtn ? 24 : 40, tx1 = statsBtn ? W - 122 : W - 40;
+  const tx0 = 82, tx1 = statsBtn ? W - 122 : W - 40; // vlevo je ⟳ UPDATE
   pixelCard(g, tx0, 4, tx1 - tx0, 40, 'rgba(8,12,22,0.7)', '#ff8a2a', 2);
   g.fillStyle = '#ffb347';
   g.font = PIX_FONT(statsBtn ? 17 : 20, 900);
@@ -583,6 +600,7 @@ function showMenu(): void {
   stats.visible = false;
   placeMenuPending = true;
   drawMenu();
+  drawMenuUpdate();
 }
 
 function headPose(): { pos: THREE.Vector3; yaw: number } {
@@ -607,10 +625,20 @@ function placeMenu(): void {
     if (game.state === 'menu') game.showcase(new THREE.Vector3(pos.x, 0.3 + h + 0.3 + 0.62, pos.z), yaw, dist + 0.3);
     placeBar(pos, yaw);
   } else {
-    const dist = 1.7;
-    menu.position.set(pos.x - Math.sin(yaw) * dist, pos.y + 0.02, pos.z - Math.cos(yaw) * dist);
-    menu.lookAt(pos.x, pos.y + 0.02, pos.z);
-    if (game.state === 'menu') game.showcase(pos, yaw, 2.6);
+    // okno prohlížeče: menu se vejde na šířku i mezi horní lištu a nápovědu (úzké / nízké okno → dál)
+    const top = document.querySelector('.bar')?.getBoundingClientRect().bottom ?? 0;
+    const helpEl = document.querySelector('.help');
+    const bottom = helpEl && getComputedStyle(helpEl).visibility !== 'hidden' ? innerHeight - helpEl.getBoundingClientRect().top : 0;
+    const tanV = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), tanH = tanV * camera.aspect;
+    const freeH = Math.max(0.3, (innerHeight - top - bottom - 16) / innerHeight); // volná část výšky okna
+    const w = 1.3 * s, h = 0.92 * s;
+    const dist = Math.max(1.7, (w / 2) * 1.06 / tanH, (h / 2) * 1.04 / (tanV * freeH));
+    // střed menu do středu volného pásu mezi lištami
+    const cy = 1 - ((top + (innerHeight - bottom)) / 2 / innerHeight) * 2; // NDC (−1 … 1)
+    const y = pos.y + 0.02 + cy * tanV * dist;
+    menu.position.set(pos.x - Math.sin(yaw) * dist, y, pos.z - Math.cos(yaw) * dist);
+    menu.lookAt(pos.x, y, pos.z);
+    if (game.state === 'menu') game.showcase(pos, yaw, dist + 0.9);
   }
   placeMenuPending = false;
 }
@@ -810,7 +838,9 @@ function drawBar(): void {
         g.fillStyle = '#ffb347';
         g.fillText('🔥 FIREBALL ŠTÍT', x, y + btnH / 2);
       } else {
-        htmlButton(g, x, y, w, btnH, it.label.toUpperCase(), { ...it.st, hover: bar.hover === it.id, font: Math.round(font * Math.min(1, sc + 0.05)) });
+        const st = it.id === 'update' && updateReady && blinkOn() ? { bg: '#3ce07a', border: '#b8ffd0' } : it.st;
+        const label = it.id === 'update' && updateReady ? '⟳ Nová verze!' : it.label;
+        htmlButton(g, x, y, w, btnH, label.toUpperCase(), { ...st, hover: bar.hover === it.id, font: Math.round(font * Math.min(1, sc + 0.05)) });
         bar.buttons.push({ id: it.id, label: it.label, x, y, w, h: btnH });
       }
       x += w + gap * sc;
@@ -1030,8 +1060,8 @@ function aimRay(h: Hand): void {
 }
 /** Tlačítko pod paprskem (menu nebo připnutá lišta). */
 function uiUnder(): { panel: Panel; id: string } | null {
-  for (const panel of [bar, exitPanel, menu]) {
-    if (!panel.visible) continue;
+  for (const panel of [bar, exitPanel, menuUpdate, menu]) {
+    if (!panel.visible || (panel === menuUpdate && !menu.visible)) continue;
     const id = panel.buttonAt(raycaster.intersectObject(panel, false)[0]?.uv);
     if (id) return { panel, id };
   }
@@ -1152,6 +1182,39 @@ function updateAnchors(): void {
     if (ok) h.anchor.matrixWorldNeedsUpdate = true;
   }
 }
+
+/**
+ * Automatická kontrola nové verze: každou minutu (a při návratu do okna) se stáhne index.html z odkazu bez cache
+ * a porovná se jméno sestaveného skriptu (assets/index-<hash>.js). Jiné jméno = vyšla nová verze → UPDATE bliká.
+ * Při vývoji (vite dev, bez assets/) se nekontroluje.
+ */
+const BUILD_RE = /assets\/[\w.-]+\.js/;
+const currentBuild = [...document.querySelectorAll<HTMLScriptElement>('script[src]')].map((x) => x.getAttribute('src')?.match(BUILD_RE)?.[0]).find(Boolean) ?? null;
+async function checkUpdate(): Promise<void> {
+  if (!currentBuild || updateReady) return;
+  try {
+    const url = new URL('./', location.href);
+    url.searchParams.set('check', String(Date.now()));
+    const html = await (await fetch(url, { cache: 'no-store' })).text();
+    const build = html.match(BUILD_RE)?.[0];
+    if (build && build !== currentBuild) onUpdateReady();
+  } catch { /* offline – zkusí se příště */ }
+}
+function onUpdateReady(): void {
+  updateReady = true;
+  console.info('[fireball] vyšla nová verze hry');
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-update]')) {
+    b.hidden = false;
+    b.classList.add('update-ready');
+    if (!b.closest('.intro')) b.textContent = '⟳ Nová verze!';
+  }
+  if (game.state !== 'play') showBanner('NOVÁ VERZE!', 'KLIKNI NA ⟳ UPDATE', '#3ce07a');
+  drawBar();
+  drawMenuUpdate();
+}
+setTimeout(() => void checkUpdate(), 4000);
+setInterval(() => void checkUpdate(), 60_000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkUpdate(); });
 
 /** UPDATE hry přímo z brýlí: ukončí XR a načte stránku znovu z odkazu (bez cache); po načtení zkusí XR obnovit. */
 async function updateGame(): Promise<void> {
@@ -1437,7 +1500,7 @@ document.addEventListener('fullscreenchange', () => {
   }
   setTimeout(layoutHud, 50);
 });
-document.querySelector<HTMLButtonElement>('[data-update]')?.addEventListener('click', () => void updateGame());
+for (const b of document.querySelectorAll<HTMLButtonElement>('[data-update]')) b.addEventListener('click', () => void updateGame());
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-family]')) b.onclick = () => { sfx.unlock(); sfx.click(); toggleFamily(); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-arc]')) b.onclick = () => { sfx.unlock(); sfx.click(); setArc(Number(b.dataset.arc) as SpawnArc); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-diff]')) b.onclick = () => { sfx.unlock(); sfx.click(); setDifficulty(b.dataset.diff as Difficulty); };
@@ -1464,7 +1527,9 @@ addEventListener('pointermove', (e) => {
   }
   if (menu.visible) {
     raycaster.setFromCamera(p, camera);
-    const id = menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
+    const upd = menuUpdate.buttonAt(raycaster.intersectObject(menuUpdate, false)[0]?.uv);
+    if (upd !== menuUpdate.hover) { menuUpdate.hover = upd; drawMenuUpdate(); }
+    const id = upd ? null : menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
     if (id !== menu.hover) { menu.hover = id; drawMenu(); }
   }
 });
@@ -1477,7 +1542,7 @@ renderer.domElement.addEventListener('mousedown', (e) => {
   if (e.button === 2) return setShieldHeld(true);
   if (game.state !== 'play') {
     raycaster.setFromCamera(ndc(e), camera);
-    const id = menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
+    const id = menuUpdate.buttonAt(raycaster.intersectObject(menuUpdate, false)[0]?.uv) ?? menu.buttonAt(raycaster.intersectObject(menu, false)[0]?.uv);
     // tutoriál: klik kamkoli = DÁL / START
     uiAction(id ?? (game.state === 'menu' && e.button === 0 ? mainMenuButton() : null));
     return;
@@ -1512,6 +1577,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  if (menu.visible && !renderer.xr.isPresenting) placeMenuPending = true; // menu se přizpůsobí oknu
 });
 
 // ---------------------------------------------------------------- smyčka
@@ -1519,6 +1585,7 @@ addEventListener('resize', () => {
 const clock = new THREE.Clock();
 const head = new THREE.Vector3();
 let shieldPose = 0; // 0 = spuštěný, 1 = zvednutý (plynule)
+let lastBlink = false;
 const padPrev = { a: false, b: false, x: false, y: false };
 
 renderer.setAnimationLoop(() => {
@@ -1592,7 +1659,7 @@ renderer.setAnimationLoop(() => {
   camera.getWorldPosition(head);
 
   // paprsky: v menu oba, při hře krátký zaměřovací z pravé ruky (a k liště, když na ni míříš)
-  let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null;
+  let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null, updHover: string | null = null;
   for (const h of hands) {
     if (!h.source) continue;
     aimRay(h);
@@ -1600,6 +1667,7 @@ renderer.setAnimationLoop(() => {
     if (ui?.panel === menu) menuHover ??= ui.id;
     if (ui?.panel === bar) barHover ??= ui.id;
     if (ui?.panel === exitPanel) exitHover ??= ui.id;
+    if (ui?.panel === menuUpdate) updHover ??= ui.id;
     const playing = game.state === 'play';
     // holé ruce ve hře: paprsek pryč – míří hůlka sama (fireball letí ve směru ruky)
     h.line.visible = (!playing || !isShieldHand(h) || !!ui) && !(playing && h.source.hand && !ui);
@@ -1609,12 +1677,18 @@ renderer.setAnimationLoop(() => {
   if (xr && menuHover !== menu.hover && menu.visible) { menu.hover = menuHover; drawMenu(); }
   if (xr && barHover !== bar.hover) { bar.hover = barHover; drawBar(); }
   if (xr && exitHover !== exitPanel.hover) { exitPanel.hover = exitHover; drawExit(); }
+  if (xr && updHover !== menuUpdate.hover) { menuUpdate.hover = updHover; drawMenuUpdate(); }
 
   game.night = world.night;
   game.update(dt, head, shieldUp && shield.group.parent ? shield.group : null);
   world.update(dt);
   particles.update(dt);
   if (world.timeMode === 'cycle' && Math.random() < 0.01) drawBar();
+  if (updateReady && blinkOn() !== lastBlink) {
+    lastBlink = blinkOn();
+    if (menu.visible) drawMenuUpdate();
+    if (xr && bar.visible) drawBar();
+  }
 
   // efekty
   flashA = Math.max(0, flashA - dt * 1.8);

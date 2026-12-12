@@ -10,7 +10,15 @@
     /* horní lišta – pixel art: ostré rohy, schodovité pixelové rámečky (stejně jako lišty NÁBOJE / HP / LV) */
     .bar { position: fixed; top: 10px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; z-index: 2;
       background: rgba(8,12,22,.72); color: #fff; padding: 6px 8px; border: 2px solid #ff8a2a;
-      box-shadow: 0 0 0 2px rgba(8,12,22,.72), 4px 4px 0 rgba(0,0,0,.35); image-rendering: pixelated; white-space: nowrap; }
+      box-shadow: 0 0 0 2px rgba(8,12,22,.72), 4px 4px 0 rgba(0,0,0,.35); image-rendering: pixelated;
+      /* úzké okno: lišta se zalomí do více řádků a nikdy nepřeteče přes okraj */
+      flex-wrap: wrap; justify-content: center; row-gap: 5px; max-width: calc(100vw - 32px); box-sizing: border-box; }
+    .bar > * { white-space: nowrap; }
+    @media (max-width: 1100px) { .bar button { font-size: 11px; padding: 5px 6px; } .bar b { font-size: 12px; } }
+    @media (max-width: 640px) { .bar { gap: 4px; padding: 4px; top: 6px; } .bar button { font-size: 10px; padding: 4px 5px; } .bar .sep { display: none; } }
+    /* nová verze hry: tlačítko UPDATE bliká */
+    @keyframes blink { 0%, 100% { background: #3ce07a; border-color: #b8ffd0; color: #111; text-shadow: none; } 50% { background: rgba(8,12,22,.55); border-color: #3ce07a; color: #3ce07a; } }
+    button.update-ready { animation: blink .8s steps(1) infinite; }
     .bar, .help { font-family: "Courier New", ui-monospace, monospace; }
     .bar b { font-size: 14px; font-weight: 900; color: #ffb347; letter-spacing: 1px; margin-right: 4px; text-shadow: 2px 2px 0 #000; }
     .bar button { font: 900 12px "Courier New", ui-monospace, monospace; text-transform: uppercase; letter-spacing: .5px;
@@ -36,23 +44,26 @@
         0 -12px #000, 0 12px #000, -12px 0 #000, 12px 0 #000, 3px -6px #000, -3px -6px #000, 3px 6px #000, -3px 6px #000,
         -6px 3px #000, -6px -3px #000, 6px 3px #000, 6px -3px #000, 0 0 #ff8a2a; transform: scale(2); }
     .help { position: fixed; bottom: 12px; left: 50%; transform: translateX(-50%); color: #fff; font-size: 12px; opacity: .75;
-      background: rgba(8,12,22,.6); padding: 6px 12px; border: 2px solid #3c4a66; z-index: 2; }
+      background: rgba(8,12,22,.6); padding: 6px 12px; border: 2px solid #3c4a66; z-index: 2;
+      max-width: calc(100vw - 32px); box-sizing: border-box; text-align: center; }
+    @media (max-width: 640px) { .help { font-size: 10px; padding: 4px 6px; bottom: 6px; } }
     /* úvodní obrazovka – kliknutí zapne celou obrazovku a zvuk */
-    .intro { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px;
+    .intro { position: fixed; inset: 0; z-index: 5; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 22px; padding: 16px; box-sizing: border-box; text-align: center;
       background: #000; font-family: "Courier New", ui-monospace, monospace; color: #fff; }
     .intro[hidden] { display: none; }
     .intro > :not(canvas) { position: relative; z-index: 1; }
     .intro canvas { position: absolute; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; z-index: 0; }
-    .intro h1 { margin: 0; font-size: 76px; font-weight: 900; letter-spacing: 6px; color: #ffb347; text-shadow: 4px 4px 0 #000, 0 0 24px rgba(255,138,42,.6); }
+    .intro h1 { margin: 0; font-size: clamp(30px, 9vw, 76px); font-weight: 900; letter-spacing: 6px; color: #ffb347; text-shadow: 4px 4px 0 #000, 0 0 24px rgba(255,138,42,.6); }
     .intro p { margin: 0; font-size: 15px; opacity: .8; text-shadow: 2px 2px 0 #000; }
-    .intro .row { display: flex; gap: 18px; }
-    .intro button { font: 900 30px "Courier New", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 1px; cursor: pointer;
-      color: #111; background: #ff8a2a; border: 4px solid #ffd29a; border-radius: 0; padding: 16px 30px;
+    .intro .row { display: flex; gap: 18px; flex-wrap: wrap; justify-content: center; }
+    .intro button { font: 900 clamp(16px, 3.6vw, 30px) "Courier New", ui-monospace, monospace; text-transform: uppercase; letter-spacing: 1px; cursor: pointer;
+      color: #111; background: #ff8a2a; border: 4px solid #ffd29a; border-radius: 0; padding: clamp(10px, 2vw, 16px) clamp(14px, 3vw, 30px);
       box-shadow: inset -4px -4px 0 rgba(0,0,0,.35), inset 4px 4px 0 rgba(255,255,255,.3), 6px 6px 0 rgba(0,0,0,.5); }
     .intro button:hover { filter: brightness(1.12); }
     .intro button:active { box-shadow: inset 4px 4px 0 rgba(0,0,0,.35); }
     .intro button.xr { background: #5fe3ff; border-color: #c8f6ff; }
     .intro button[hidden] { display: none; }
+    .intro button.update { font-size: clamp(14px, 2.4vw, 20px); background: #3ce07a; border-color: #b8ffd0; }
   </style>
 </head>
 <body>
@@ -91,6 +102,7 @@
       <button data-enter>⛶ Celá obrazovka</button>
       <button class="xr" data-enter-xr hidden>🥽 Hrát v brýlích (VR / AR)</button>
     </div>
+    <button class="update" data-update hidden>⟳ Nová verze – Update</button>
     <p>⛶ = hra rovnou přes celou obrazovku · 🥽 = rovnou do brýlí · Enter = celá obrazovka · Esc = zpět do okna</p>
   </div>
   <div class="cross"></div>
