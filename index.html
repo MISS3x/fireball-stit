@@ -63,6 +63,18 @@
     .intro button:active { box-shadow: inset 4px 4px 0 rgba(0,0,0,.35); }
     .intro button.xr { background: #5fe3ff; border-color: #c8f6ff; }
     .intro button[hidden] { display: none; }
+    .ver { font-size: 11px; opacity: .6; letter-spacing: 1px; }
+    .intro .ver { position: absolute; right: 12px; bottom: 10px; font-size: 13px; }
+    /* nová verze: velké blikající tlačítko přes obrazovku (prohlížeč) */
+    .update-pop { position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 9; display: flex; flex-direction: column; align-items: center; gap: 12px;
+      padding: 22px 26px; background: rgba(8,12,22,.94); border: 4px solid #3ce07a; box-shadow: 0 0 0 4px rgba(8,12,22,.9), 8px 8px 0 rgba(0,0,0,.5);
+      font-family: "Courier New", ui-monospace, monospace; color: #fff; text-align: center; max-width: calc(100vw - 40px); box-sizing: border-box; }
+    .update-pop[hidden] { display: none; }
+    .update-pop b { font-size: clamp(16px, 3vw, 24px); color: #3ce07a; letter-spacing: 1px; }
+    .update-pop button { font: 900 clamp(18px, 4vw, 34px) "Courier New", ui-monospace, monospace; text-transform: uppercase; cursor: pointer;
+      color: #111; background: #3ce07a; border: 4px solid #b8ffd0; border-radius: 0; padding: clamp(10px, 2vw, 18px) clamp(14px, 3vw, 34px);
+      box-shadow: inset -4px -4px 0 rgba(0,0,0,.35), inset 4px 4px 0 rgba(255,255,255,.3), 6px 6px 0 rgba(0,0,0,.5); animation: blink .8s steps(1) infinite; }
+    .update-pop .later { font: 700 13px "Courier New", ui-monospace, monospace; color: #8fa2c0; background: none; border: 0; box-shadow: none; padding: 4px; animation: none; text-decoration: underline; }
     .intro button.update { font-size: clamp(14px, 2.4vw, 20px); background: #3ce07a; border-color: #b8ffd0; }
   </style>
 </head>
@@ -93,6 +105,7 @@
     <button data-diff="hardcore">Hardcore</button>
     <button data-diff="ultimate">Ultimate</button>
     <button data-update title="načíst nejnovější verzi hry z odkazu">⟳ Update</button>
+    <span class="note ver" data-ver></span>
     <span class="note" data-note></span>
   </div>
   <div class="intro" data-intro>
@@ -103,7 +116,13 @@
       <button class="xr" data-enter-xr hidden>🥽 Hrát v brýlích (VR / AR)</button>
     </div>
     <button class="update" data-update hidden>⟳ Nová verze – Update</button>
+    <span class="ver" data-ver></span>
     <p>⛶ = hra rovnou přes celou obrazovku · 🥽 = rovnou do brýlí · Enter = celá obrazovka · Esc = zpět do okna</p>
+  </div>
+  <div class="update-pop" data-update-pop hidden>
+    <b data-update-text>⟳ VYŠLA NOVÁ VERZE HRY</b>
+    <button data-update>⟳ Aktualizovat hru</button>
+    <button class="later" data-update-later>později</button>
   </div>
   <div class="cross"></div>
   <div class="help">Náhled: Enter = start · myš = míření · levé tl. (držet) = fireballs · mezerník / pravé tl. (držet) = štít, max 5 s · A = den/noc · B = AR/VR · X = obtížnost · Y = 120°/360° · F = celá obrazovka</div>

@@ -25,6 +25,10 @@ document.body.prepend(renderer.domElement);
 
 /** Vyšla nová verze hry (viz checkUpdate) → tlačítka UPDATE blikají. Nahoře, protože lišty se kreslí už při startu. */
 let updateReady = false;
+/** Verze, která právě běží (z buildu); „dev“ = lokální vývoj → nekontroluje se. */
+const VERSION = __BUILD__.version;
+let newVersion = '';
+let updateDismissed = false; // „později“ → velké tlačítko zmizí (malá blikají dál)
 const blinkOn = () => Math.floor(performance.now() / 450) % 2 === 0;
 
 const scene = new THREE.Scene();
@@ -425,6 +429,7 @@ function drawMenu(): void {
     ];
     padDemo.show([]);
     menu.drawButtons();
+    drawVersion(g, W, H);
     return;
   }
   if (over) {
@@ -588,6 +593,16 @@ function drawMenu(): void {
   // ovladač vlevo na kartě (ruce), u tlačítek uprostřed karty
   padDemo.position.set(tutorialStep === 3 ? 0 : -0.25, tutorialStep === 3 ? 0.1 : 0.05, 0.12);
   menu.drawButtons();
+  drawVersion(g, W, H);
+}
+/** Číslo verze vpravo dole na kartě menu. */
+function drawVersion(g: CanvasRenderingContext2D, W: number, H: number): void {
+  g.textAlign = 'right';
+  g.textBaseline = 'bottom';
+  g.font = PIX_FONT(7, 700);
+  g.fillStyle = 'rgba(143,162,192,0.8)';
+  g.fillText(VERSION, W - 6, H - 2);
+  menu.tex.needsUpdate = true;
 }
 
 let menuShownAt = 0;
@@ -820,7 +835,7 @@ function drawBar(): void {
   rows.forEach((row, r) => {
     g.font = PIX_FONT(font, 900);
     const widths = row.map((it) => it === 'sep' ? 2 * k
-      : it === 'title' ? (g.font = PIX_FONT(30, 900), g.measureText('🔥 FIREBALL ŠTÍT').width + 4 * k)
+      : it === 'title' ? (g.font = PIX_FONT(30, 900), g.measureText('🔥 FIREBALL ŠTÍT').width + 4 * k + (g.font = PIX_FONT(18, 700), g.measureText(VERSION).width + 8 * k))
       : (g.font = PIX_FONT(font, 900), g.measureText(it.label.toUpperCase()).width + padX * 2));
     const total = widths.reduce((a, b) => a + b, 0) + gap * (row.length - 1);
     const sc = Math.min(1, innerW / total); // kdyby se řádek nevešel, tlačítka se rovnoměrně zúží
@@ -837,6 +852,10 @@ function drawBar(): void {
         g.fillText('🔥 FIREBALL ŠTÍT', x + 2 * k, y + btnH / 2 + 2 * k);
         g.fillStyle = '#ffb347';
         g.fillText('🔥 FIREBALL ŠTÍT', x, y + btnH / 2);
+        const tw = g.measureText('🔥 FIREBALL ŠTÍT').width;
+        g.font = PIX_FONT(18, 700);
+        g.fillStyle = '#8fa2c0';
+        g.fillText(VERSION, x + tw + 8 * k, y + btnH / 2 + 2);
       } else {
         const st = it.id === 'update' && updateReady && blinkOn() ? { bg: '#3ce07a', border: '#b8ffd0' } : it.st;
         const label = it.id === 'update' && updateReady ? '⟳ Nová verze!' : it.label;
@@ -869,6 +888,7 @@ function uiAction(id: string | null): boolean {
   if (id === 'next' || id === 'back') { tutorialStep = THREE.MathUtils.clamp(tutorialStep + (id === 'next' ? 1 : -1), 0, TUTORIAL_LAST); drawMenu(); }
   if (id === 'exit') void renderer.xr.getSession()?.end();
   if (id === 'update') void updateGame();
+  if (id === 'later') updateDismissed = true;
   if (id === 'day' || id === 'night' || id === 'cycle') setTimeMode(id);
   if (id === 'ar' || id === 'vr') {
     setWorld(id);
@@ -1060,7 +1080,7 @@ function aimRay(h: Hand): void {
 }
 /** Tlačítko pod paprskem (menu nebo připnutá lišta). */
 function uiUnder(): { panel: Panel; id: string } | null {
-  for (const panel of [bar, exitPanel, menuUpdate, menu]) {
+  for (const panel of [updatePop, bar, exitPanel, menuUpdate, menu]) {
     if (!panel.visible || (panel === menuUpdate && !menu.visible)) continue;
     const id = panel.buttonAt(raycaster.intersectObject(panel, false)[0]?.uv);
     if (id) return { panel, id };
@@ -1188,26 +1208,33 @@ function updateAnchors(): void {
  * a porovná se jméno sestaveného skriptu (assets/index-<hash>.js). Jiné jméno = vyšla nová verze → UPDATE bliká.
  * Při vývoji (vite dev, bez assets/) se nekontroluje.
  */
-const BUILD_RE = /assets\/[\w.-]+\.js/;
-const currentBuild = [...document.querySelectorAll<HTMLScriptElement>('script[src]')].map((x) => x.getAttribute('src')?.match(BUILD_RE)?.[0]).find(Boolean) ?? null;
+for (const el of document.querySelectorAll<HTMLElement>('[data-ver]')) el.textContent = VERSION;
 async function checkUpdate(): Promise<void> {
-  if (!currentBuild || updateReady) return;
+  if (__BUILD__.sha === 'dev' || VERSION.endsWith('.dev') || updateReady) return;
   try {
-    const url = new URL('./', location.href);
-    url.searchParams.set('check', String(Date.now()));
-    const html = await (await fetch(url, { cache: 'no-store' })).text();
-    const build = html.match(BUILD_RE)?.[0];
-    if (build && build !== currentBuild) onUpdateReady();
-  } catch { /* offline – zkusí se příště */ }
+    const url = new URL('./version.json', location.href);
+    url.searchParams.set('t', String(Date.now()));
+    const remote = (await (await fetch(url, { cache: 'no-store' })).json()) as typeof __BUILD__;
+    if (remote?.sha && (remote.sha !== __BUILD__.sha || remote.version !== VERSION)) {
+      newVersion = remote.version;
+      onUpdateReady();
+    }
+  } catch { /* offline / chybí soubor – zkusí se příště */ }
 }
 function onUpdateReady(): void {
   updateReady = true;
   console.info('[fireball] vyšla nová verze hry');
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-update]')) {
     b.hidden = false;
+    if (b.closest('[data-update-pop]')) continue;
     b.classList.add('update-ready');
     if (!b.closest('.intro')) b.textContent = '⟳ Nová verze!';
   }
+  const t = document.querySelector<HTMLElement>('[data-update-text]');
+  if (t) t.textContent = `⟳ VYŠLA NOVÁ VERZE ${newVersion} (máš ${VERSION})`;
+  drawUpdatePop();
+  if (renderer.xr.isPresenting) placeUpdatePop();
+  else if (popEl && wantUpdatePop()) popEl.hidden = false; // hned, nečeká na snímek
   if (game.state !== 'play') showBanner('NOVÁ VERZE!', 'KLIKNI NA ⟳ UPDATE', '#3ce07a');
   drawBar();
   drawMenuUpdate();
@@ -1215,6 +1242,46 @@ function onUpdateReady(): void {
 setTimeout(() => void checkUpdate(), 4000);
 setInterval(() => void checkUpdate(), 60_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) void checkUpdate(); });
+
+/** Velké tlačítko nové verze v brýlích: panel v prostoru před hráčem (nad oknem menu, blíž). */
+const updatePop = new Panel(1.1, 0.4, 550);
+updatePop.renderOrder = 62;
+updatePop.visible = false;
+scene.add(updatePop);
+function drawUpdatePop(): void {
+  const g = updatePop.g, W = updatePop.canvas.width, H = updatePop.canvas.height;
+  g.clearRect(0, 0, W, H);
+  g.fillStyle = 'rgba(8,12,22,0.94)';
+  g.fillRect(0, 0, W, H);
+  g.strokeStyle = '#3ce07a';
+  g.lineWidth = 6;
+  g.strokeRect(3, 3, W - 6, H - 6);
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.fillStyle = '#3ce07a';
+  g.font = PIX_FONT(22, 900);
+  g.fillText(`⟳ VYŠLA NOVÁ VERZE ${newVersion}`, W / 2, 34);
+  g.fillStyle = '#8fa2c0';
+  g.font = PIX_FONT(13, 700);
+  g.fillText(`máš ${VERSION}`, W / 2, 58);
+  const lit = blinkOn();
+  const bx = 40, by = 76, bw = W - 80, bh = 80;
+  htmlButton(g, bx, by, bw, bh, '⟳ AKTUALIZOVAT HRU', lit || updatePop.hover === 'update'
+    ? { bg: '#3ce07a', border: '#b8ffd0', hover: updatePop.hover === 'update', font: 34 }
+    : { border: '#3ce07a', color: '#3ce07a', font: 34 });
+  const lx = W / 2 - 80, ly = H - 44, lw = 160, lh = 32;
+  htmlButton(g, lx, ly, lw, lh, 'POZDĚJI', { hover: updatePop.hover === 'later', font: 16 });
+  updatePop.buttons = [{ id: 'update', label: '', x: bx, y: by, w: bw, h: bh }, { id: 'later', label: '', x: lx, y: ly, w: lw, h: lh }];
+  updatePop.tex.needsUpdate = true;
+}
+function placeUpdatePop(): void {
+  const { pos, yaw } = headPose();
+  const dist = 1.5;
+  updatePop.position.set(pos.x - Math.sin(yaw) * dist, pos.y + 0.05, pos.z - Math.cos(yaw) * dist);
+  updatePop.lookAt(pos);
+}
+/** Kdy je velké tlačítko vidět: je nová verze, hráč neřekl „později“ a zrovna se nehraje. */
+const wantUpdatePop = () => updateReady && !updateDismissed && game.state !== 'play';
 
 /** UPDATE hry přímo z brýlí: ukončí XR a načte stránku znovu z odkazu (bez cache); po načtení zkusí XR obnovit. */
 async function updateGame(): Promise<void> {
@@ -1501,6 +1568,7 @@ document.addEventListener('fullscreenchange', () => {
   setTimeout(layoutHud, 50);
 });
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-update]')) b.addEventListener('click', () => void updateGame());
+document.querySelector<HTMLButtonElement>('[data-update-later]')?.addEventListener('click', () => { sfx.click(); updateDismissed = true; });
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-family]')) b.onclick = () => { sfx.unlock(); sfx.click(); toggleFamily(); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-arc]')) b.onclick = () => { sfx.unlock(); sfx.click(); setArc(Number(b.dataset.arc) as SpawnArc); };
 for (const b of document.querySelectorAll<HTMLButtonElement>('[data-diff]')) b.onclick = () => { sfx.unlock(); sfx.click(); setDifficulty(b.dataset.diff as Difficulty); };
@@ -1586,6 +1654,7 @@ const clock = new THREE.Clock();
 const head = new THREE.Vector3();
 let shieldPose = 0; // 0 = spuštěný, 1 = zvednutý (plynule)
 let lastBlink = false;
+const popEl = document.querySelector<HTMLElement>('[data-update-pop]');
 const padPrev = { a: false, b: false, x: false, y: false };
 
 renderer.setAnimationLoop(() => {
@@ -1659,7 +1728,7 @@ renderer.setAnimationLoop(() => {
   camera.getWorldPosition(head);
 
   // paprsky: v menu oba, při hře krátký zaměřovací z pravé ruky (a k liště, když na ni míříš)
-  let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null, updHover: string | null = null;
+  let menuHover: string | null = null, barHover: string | null = null, exitHover: string | null = null, updHover: string | null = null, popHover: string | null = null;
   for (const h of hands) {
     if (!h.source) continue;
     aimRay(h);
@@ -1668,6 +1737,7 @@ renderer.setAnimationLoop(() => {
     if (ui?.panel === bar) barHover ??= ui.id;
     if (ui?.panel === exitPanel) exitHover ??= ui.id;
     if (ui?.panel === menuUpdate) updHover ??= ui.id;
+    if (ui?.panel === updatePop) popHover ??= ui.id;
     const playing = game.state === 'play';
     // holé ruce ve hře: paprsek pryč – míří hůlka sama (fireball letí ve směru ruky)
     h.line.visible = (!playing || !isShieldHand(h) || !!ui) && !(playing && h.source.hand && !ui);
@@ -1678,16 +1748,25 @@ renderer.setAnimationLoop(() => {
   if (xr && barHover !== bar.hover) { bar.hover = barHover; drawBar(); }
   if (xr && exitHover !== exitPanel.hover) { exitPanel.hover = exitHover; drawExit(); }
   if (xr && updHover !== menuUpdate.hover) { menuUpdate.hover = updHover; drawMenuUpdate(); }
+  if (xr && popHover !== updatePop.hover) { updatePop.hover = popHover; drawUpdatePop(); }
 
   game.night = world.night;
   game.update(dt, head, shieldUp && shield.group.parent ? shield.group : null);
   world.update(dt);
   particles.update(dt);
   if (world.timeMode === 'cycle' && Math.random() < 0.01) drawBar();
-  if (updateReady && blinkOn() !== lastBlink) {
-    lastBlink = blinkOn();
-    if (menu.visible) drawMenuUpdate();
-    if (xr && bar.visible) drawBar();
+  if (updateReady) {
+    // velké tlačítko: v brýlích panel v prostoru, v prohlížeči přes obrazovku (ne během hry, ne po „později“)
+    const pop = wantUpdatePop();
+    if (xr && pop && !updatePop.visible) placeUpdatePop();
+    updatePop.visible = xr && pop;
+    if (popEl && popEl.hidden !== (xr || !pop)) popEl.hidden = xr || !pop;
+    if (blinkOn() !== lastBlink) {
+      lastBlink = blinkOn();
+      if (menu.visible) drawMenuUpdate();
+      if (xr && bar.visible) drawBar();
+      if (updatePop.visible) drawUpdatePop();
+    }
   }
 
   // efekty
